@@ -1,12 +1,14 @@
-/* GeZi Web — 鸽子下载飞牛版前端 */
+/* GeZi Web — 鸽子下载飞牛版前端（原版现代简约风重制）
+   API 契约与后端 Program.cs 一致 */
 const $ = (id) => document.getElementById(id);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+
+// 演示模式：file:// 直接打开或 ?demo=1 时使用模拟数据，便于脱离 NAS 预览界面
+const DEMO = location.protocol === 'file:' || new URLSearchParams(location.search).has('demo');
+
 const CRED_FIELDS = {
-  Quark: [
-    ['quarkCookie', '夸克登录 Cookie（含 __puus）'],
-  ],
-  Uc: [
-    ['ucCookie', 'UC 网盘登录 Cookie（含 __puus）'],
-  ],
+  Quark: [['quarkCookie', '夸克登录 Cookie（含 __puus）']],
+  Uc: [['ucCookie', 'UC 网盘登录 Cookie（含 __puus）']],
   Aliyun: [
     ['refreshToken', 'refresh_token（可选）'],
     ['accessToken', 'access_token（网页登录获取）'],
@@ -19,16 +21,35 @@ const CRED_FIELDS = {
     ['deviceId', '设备 ID（可选）'],
   ],
 };
+const CRED_HINT = {
+  Quark: 'Cookie 可从浏览器 F12 → Network → 任意 pan.quark.cn 请求头中复制；也支持扫码登录。',
+  Uc: 'UC 网盘 Cookie（__puus），注意与夸克 Cookie 不同。',
+  Aliyun: '网页登录后从浏览器存储或抓包获取 access_token；设备签名两项可选。',
+  Xunlei: '从浏览器抓包获取 Authorization Bearer token；x-captcha-token 需过滑块验证。',
+};
+const PAN_NAME = { Quark: '夸克网盘', Uc: 'UC 网盘', Aliyun: '阿里云盘', Xunlei: '迅雷云盘' };
 const STATE_TEXT = {
   queued: '排队中', downloading: '下载中', paused: '已暂停',
   completed: '已完成', cancelled: '已取消', error: '失败',
 };
+const TIPS = [
+  '粘贴分享链接时会自动识别夸克 / UC / 阿里云盘 / 迅雷云盘，无需手动选择网盘。',
+  '「自动」性能模式会按文件大小计算合适的连接数；机械盘会自动压低并发保护硬盘。',
+  '中途暂停的任务可以随时继续，不会从头重下；「取消」会立刻清理本地残留。',
+  '免转存直链下载不占用网盘空间，直链失效后任务会自动退避重试。',
+  '夸克支持在手机 App 里扫码登录，无需手动抓 Cookie。',
+  '下载目录就是 NAS 的 downloads 共享目录，可在文件管理里直接查看。',
+  '直链被服务端限流时会自动退避，空闲后自动恢复，不用一直盯着。',
+  '账号凭据加密保存在 NAS 本地，不会上传到任何第三方。',
+];
 
 let accounts = [];
 let currentShare = null;
 let currentEntries = [];
 let qrPollTimer = null;
+let tipIdx = 0;
 
+/* ── 工具 ── */
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -41,13 +62,18 @@ function fmtSize(n) {
   return v.toFixed(i === 0 ? 0 : 1) + ' ' + u[i];
 }
 function fmtSpeed(n) { return n > 0 ? fmtSize(n) + '/s' : '—'; }
-function toast(msg, isErr = false) {
-  const el = $('toast');
+
+/* 灵动岛提示（解析 / 入队 / 登录结果在窗口顶部岛状反馈） */
+function island(msg, type = 'info') {
+  const el = $('island');
   el.textContent = msg;
-  el.className = 'toast' + (isErr ? ' err' : '');
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.add('hidden'), 4000);
+  el.className = 'island show ' + type;
+  clearTimeout(island._t);
+  island._t = setTimeout(() => el.classList.remove('show'), 3800);
 }
+const toast = island; // 兼容命名
+
+/* ── API ── */
 async function api(path, opts = {}) {
   const res = await fetch('api/' + path, {
     headers: { 'Content-Type': 'application/json' },
@@ -63,53 +89,148 @@ function post(path, body) {
   return api(path, { method: 'POST', body: JSON.stringify(body || {}) });
 }
 
-function initTheme() {
-  const saved = localStorage.getItem('gezi-theme');
-  const dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+/* ── 演示模式模拟数据 ── */
+if (DEMO) {
+  const mockAccounts = [
+    { id: 'a1', kind: 'Quark', kindName: '夸克网盘', label: '主号', hasCredential: true },
+    { id: 'a2', kind: 'Aliyun', kindName: '阿里云盘', label: '备用号', hasCredential: true },
+  ];
+  const mockTasks = [
+    { id: 't1', name: '4K纪录片合集.part01.rar', status: 'downloading', size: 5368709120, downloaded: 3221225472, speed: 18874368, percent: 60, phase: '32 连接 · 已用 4 分 12 秒' },
+    { id: 't2', name: '演唱会现场.flac', status: 'completed', size: 891289600, downloaded: 891289600, speed: 0, percent: 100 },
+    { id: 't3', name: '设计素材包.zip', status: 'paused', size: 2147483648, downloaded: 644245094, speed: 0, percent: 30, phase: '已暂停 · 可继续' },
+  ];
+  const mockParse = () => ({
+    share: { kind: 'Quark', kindName: '夸克网盘', shareId: 'demo' },
+    entries: [
+      { name: '4K纪录片合集.part01.rar', size: 5368709120 },
+      { name: '4K纪录片合集.part02.rar', size: 5368709120 },
+      { name: '演唱会现场.flac', size: 891289600 },
+      { name: '设计素材包.zip', size: 2147483648 },
+      { name: '说明文档.pdf', size: 1048576 },
+    ].map((e, i) => ({ fid: 'f' + i, ...e })),
+  });
+  api = async (path, opts = {}) => {
+    await new Promise(r => setTimeout(r, 200));
+    if (path === 'status') return {
+      version: '2.4.5-fnos.1', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.7',
+      recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
+      pans: [
+        { name: '夸克网盘', capabilities: ['免转存', '扫码登录'] },
+        { name: 'UC 网盘', capabilities: ['免转存'] },
+        { name: '阿里云盘', capabilities: [] },
+        { name: '迅雷云盘', capabilities: [] },
+      ],
+    };
+    if (path === 'accounts') return mockAccounts;
+    if (path === 'tasks') return mockTasks;
+    if (path === 'share/parse') return mockParse();
+    if (path === 'download') { island('演示模式：任务已模拟创建', 'success'); return [{}]; }
+    if (path === 'qr/start') return { ok: false, error: '演示模式不支持扫码' };
+    if (opts.method === 'DELETE') { mockAccounts.length = 0; return {}; }
+    return {};
+  };
 }
+
+/* ── 主题（亮色 / 深色 / 跟随系统，三态循环） ── */
+const THEME_SEQ = ['light', 'dark', 'auto'];
+const THEME_LABEL = { light: '亮色', dark: '深色', auto: '跟随系统' };
+let themeMode = localStorage.getItem('gezi-theme') || 'auto';
+if (!THEME_SEQ.includes(themeMode)) themeMode = 'auto';
+const mq = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const dark = themeMode === 'dark' || (themeMode === 'auto' && mq.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('themeLabel').textContent = '主题：' + THEME_LABEL[themeMode];
+}
+mq.addEventListener?.('change', () => { if (themeMode === 'auto') applyTheme(); });
 $('themeBtn').onclick = () => {
-  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = next;
-  localStorage.setItem('gezi-theme', next);
+  themeMode = THEME_SEQ[(THEME_SEQ.indexOf(themeMode) + 1) % 3];
+  localStorage.setItem('gezi-theme', themeMode);
+  applyTheme();
+  island('已切换为' + THEME_LABEL[themeMode] + '主题');
 };
 
+/* ── 侧栏视图切换 ── */
+$$('.nav-item').forEach(btn => btn.onclick = () => {
+  $$('.nav-item').forEach(b => b.classList.toggle('active', b === btn));
+  $$('.view').forEach(v => v.classList.add('hidden'));
+  $('view-' + btn.dataset.view).classList.remove('hidden');
+  if (btn.dataset.view === 'tasks') loadTasks();
+  if (btn.dataset.view === 'accounts') refreshAccountsView();
+});
+
+/* ── 小贴士（12 秒轮换） ── */
+function showTip() {
+  $('tipsText').textContent = TIPS[tipIdx];
+  $('tipsIdx').textContent = `${tipIdx + 1} / ${TIPS.length}`;
+}
+$('tipsNext').onclick = () => { tipIdx = (tipIdx + 1) % TIPS.length; showTip(); resetTipTimer(); };
+let tipTimer;
+function resetTipTimer() { clearInterval(tipTimer); tipTimer = setInterval(() => { tipIdx = (tipIdx + 1) % TIPS.length; showTip(); }, 12000); }
+
+/* ── 状态 ── */
 async function loadStatus() {
   try {
     const s = await api('status');
+    const ver = (s.opensslVersion || '').startsWith('OpenSSL') ? s.opensslVersion : 'OpenSSL ' + (s.opensslVersion || '3.5+');
     $('statusBadge').textContent =
-      `${s.opensslAvailable ? 'OpenSSL ' + (s.opensslVersion || '3.5+').split(' ')[1] : 'OpenSSL 不可用'} · 并发预算 ${s.recommendedGlobalConcurrency}`;
+      `${s.opensslAvailable ? ver : 'OpenSSL 不可用'} · 全局并发 ${s.recommendedGlobalConcurrency ?? '—'} · v${s.version || ''}`;
+    renderPanMatrix(s.pans);
   } catch (e) {
     $('statusBadge').textContent = '服务连接异常';
   }
 }
+function renderPanMatrix(pans) {
+  if (!pans || !pans.length) return;
+  $('panMatrix').innerHTML = pans.map(p => {
+    let cap = p.capabilities;
+    let capText;
+    if (Array.isArray(cap)) capText = cap.length ? cap.map(esc).join(' · ') : '基础下载';
+    else if (cap && typeof cap === 'object') capText = Object.entries(cap).map(([k, v]) => `${esc(k)} ${v ? '✓' : '✗'}`).join(' · ');
+    else capText = esc(cap ?? '基础下载');
+    return `<div class="pan-cell"><div class="pan-name">${esc(p.name)}</div><div class="pan-cap">${capText}</div></div>`;
+  }).join('');
+}
 
+/* ── 账号 ── */
 async function loadAccounts() {
   accounts = await api('accounts');
+  refreshAccountsView();
+}
+function refreshAccountsView() {
+  // 账号卡片
   const list = $('accountList');
   if (!accounts.length) {
-    list.innerHTML = '<div class="account-empty">还没有账号，点击「添加账号」或「夸克扫码登录」开始。</div>';
+    list.innerHTML = '<div class="empty" style="grid-column:1/-1">还没有账号。点击右上角「添加账号」或「夸克扫码登录」开始。</div>';
   } else {
-    list.innerHTML = accounts.map(a => `
-      <div class="account-item">
-        <div>
-          <div class="name">${esc(a.label)}</div>
-          <div class="meta">${esc(a.kindName)} · ${a.hasCredential ? '凭据已加密保存' : '凭据缺失'}</div>
+    list.innerHTML = accounts.map(a => {
+      const initial = (a.label || PAN_NAME[a.kind] || '?').trim().charAt(0).toUpperCase();
+      return `<div class="account-card">
+        <div class="avatar">${esc(initial)}</div>
+        <div class="acc-info">
+          <div class="acc-name">${esc(a.label || '未命名')}</div>
+          <div class="acc-meta">${esc(a.kindName || PAN_NAME[a.kind] || a.kind)}
+            · <span class="${a.hasCredential ? 'acc-ok' : 'acc-miss'}">${a.hasCredential ? '凭据已加密保存' : '凭据缺失'}</span></div>
         </div>
         <button class="btn danger sm" data-id="${esc(a.id)}">删除</button>
-      </div>`).join('');
+      </div>`;
+    }).join('');
     list.querySelectorAll('button[data-id]').forEach(b => b.onclick = async () => {
       if (!confirm('确认删除这个账号？')) return;
       await api('accounts/' + encodeURIComponent(b.dataset.id), { method: 'DELETE' });
-      toast('已删除账号');
+      island('已删除账号', 'success');
       await refreshAll();
     });
   }
+  // 解析页账号选择
   const sel = $('parseAccount');
   const old = sel.value;
   sel.innerHTML = accounts.map(a =>
-    `<option value="${esc(a.id)}">${esc(a.kindName)} · ${esc(a.label)}</option>`).join('');
-  if (accounts.some(a => a.id === old)) sel.value = old;
+    `<option value="${esc(a.id)}">${esc(a.kindName || PAN_NAME[a.kind] || a.kind)} · ${esc(a.label)}</option>`).join('');
+  if (!accounts.length) sel.innerHTML = '<option value="">—— 请先添加账号 ——</option>';
+  else if (accounts.some(a => a.id === old)) sel.value = old;
+  else sel.selectedIndex = 0;
 }
 
 function renderCredFields() {
@@ -118,14 +239,9 @@ function renderCredFields() {
   $('credFields').innerHTML = defs.map(([key, label]) => `
     <div class="field">
       <label for="f_${key}">${esc(label)}</label>
-      <input id="f_${key}" data-key="${key}" type="text" autocomplete="off" />
+      <input id="f_${key}" data-key="${key}" type="text" autocomplete="off" class="input">
     </div>`).join('');
-  $('credHint').textContent = {
-    Quark: 'Cookie 可从浏览器 F12 → Network → 任意 pan.quark.cn 请求头中复制；也支持上方的扫码登录。',
-    Uc: 'UC 网盘 Cookie（__puus），注意与夸克 Cookie 不同。',
-    Aliyun: '网页登录后从浏览器存储或抓包获取 access_token；设备签名两项可选。',
-    Xunlei: '从浏览器抓包获取 Authorization Bearer token；x-captcha-token 需过滑块验证。',
-  }[kind] || '';
+  $('credHint').textContent = CRED_HINT[kind] || '';
 }
 $('accKind').onchange = renderCredFields;
 $('addAccountBtn').onclick = () => {
@@ -134,22 +250,21 @@ $('addAccountBtn').onclick = () => {
 };
 $('cancelAccountBtn').onclick = () => $('accountForm').classList.add('hidden');
 $('saveAccountBtn').onclick = async () => {
-  const body = {
-    kind: $('accKind').value,
-    label: $('accLabel').value,
-  };
+  const body = { kind: $('accKind').value, label: $('accLabel').value };
   $('credFields').querySelectorAll('input[data-key]').forEach(i => body[i.dataset.key] = i.value.trim());
   try {
     await post('accounts', body);
     $('accountForm').classList.add('hidden');
     $('accLabel').value = '';
     $('credFields').querySelectorAll('input').forEach(i => i.value = '');
-    toast('账号已保存（凭据加密存储）');
+    island('账号已保存（凭据加密存储）', 'success');
     await refreshAll();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { island(e.message, 'error'); }
 };
 
+/* ── 解析 ── */
 async function parseShare() {
+  if (!accounts.length) { island('请先在「网盘账号」里添加账号', 'error'); return; }
   const btn = $('parseBtn');
   btn.disabled = true;
   try {
@@ -160,47 +275,67 @@ async function parseShare() {
     });
     currentShare = res.share;
     currentEntries = res.entries.filter(e => !e.isDir);
-    $('resultTitle').textContent = `${res.share.kindName} · 共 ${currentEntries.length} 个文件`;
+    $('resultTitle').textContent = `${res.share.kindName || PAN_NAME[res.share.kind] || ''} · 共 ${currentEntries.length} 个文件`;
     $('fileList').innerHTML = currentEntries.map((e, i) => `
       <label class="file-item">
-        <input type="checkbox" data-i="${i}" checked />
+        <input type="checkbox" data-i="${i}" checked>
         <span class="fname" title="${esc(e.name)}">${esc(e.name)}</span>
         <span class="fsize">${fmtSize(e.size)}</span>
       </label>`).join('');
     $('parseResult').classList.remove('hidden');
-  } catch (e) { toast(e.message, true); }
+    island(`解析成功：${currentEntries.length} 个文件`, 'success');
+    $('parseResult').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (e) { island(e.message, 'error'); }
   finally { btn.disabled = false; }
 }
 $('parseBtn').onclick = parseShare;
 $('shareText').onkeydown = (e) => { if (e.key === 'Enter') parseShare(); };
+$('passcode').onkeydown = (e) => { if (e.key === 'Enter') parseShare(); };
 $('selectAll').onchange = (e) => {
   $('fileList').querySelectorAll('input[type=checkbox]').forEach(c => c.checked = e.target.checked);
 };
 
+/* ── 性能模式（三档 + 自动，持久化） ── */
+let chunkCount = localStorage.getItem('gezi-chunk') ?? '';
+$$('#speedMode .seg-item').forEach(b => {
+  b.classList.toggle('active', b.dataset.chunk === chunkCount);
+  b.onclick = () => {
+    chunkCount = b.dataset.chunk;
+    localStorage.setItem('gezi-chunk', chunkCount);
+    $$('#speedMode .seg-item').forEach(x => x.classList.toggle('active', x === b));
+  };
+});
+
+/* ── 下载 ── */
 async function startDownload() {
   const picked = [...$('fileList').querySelectorAll('input[type=checkbox]:checked')]
     .map(c => currentEntries[Number(c.dataset.i)]);
-  if (!picked.length) return toast('请先勾选文件', true);
-  const chunks = $('chunkCount').value.trim();
+  if (!picked.length) return island('请先勾选文件', 'error');
   try {
     const jobs = await post('download', {
       accountId: $('parseAccount').value,
       share: currentShare,
       files: picked,
       destDir: $('destDir').value.trim(),
-      chunkCount: chunks ? Number(chunks) : null,
+      chunkCount: chunkCount ? Number(chunkCount) : null,
     });
-    toast(`已创建 ${jobs.length} 个下载任务`);
+    island(`已创建 ${Array.isArray(jobs) ? jobs.length : picked.length} 个下载任务`, 'success');
     await loadTasks();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { island(e.message, 'error'); }
 }
 $('startDownloadBtn').onclick = startDownload;
 
+/* ── 任务 ── */
 async function loadTasks() {
-  const tasks = await api('tasks');
+  let tasks;
+  try { tasks = await api('tasks'); } catch { return; }
+  const running = tasks.filter(t => t.status === 'downloading' || t.status === 'queued').length;
+  const badge = $('navTaskCount');
+  badge.classList.toggle('hidden', !running);
+  badge.textContent = running || '';
   const box = $('taskList');
   if (!tasks.length) {
-    box.innerHTML = '<div class="account-empty">暂无下载任务</div>';
+    box.innerHTML = '<div class="empty">暂无下载任务。去「解析下载」粘贴一个分享链接试试。</div>';
     return;
   }
   box.innerHTML = tasks.map(t => {
@@ -217,7 +352,7 @@ async function loadTasks() {
         <span class="tname" title="${esc(t.name)}">${esc(t.name)}</span>
         <span class="tsize">${fmtSize(t.downloaded)} / ${fmtSize(t.size)} · ${fmtSpeed(t.speed)}</span>
         <span class="state ${t.status}">${STATE_TEXT[t.status] || t.status}</span>
-        ${actions}
+        <span class="task-actions">${actions}</span>
       </div>
       <div class="progress ${cls}"><div style="width:${Math.min(100, t.percent || 0).toFixed(1)}%"></div></div>
       ${t.error ? `<div class="hint" style="color:var(--danger)">${esc(t.error)}</div>` : ''}
@@ -228,13 +363,13 @@ async function loadTasks() {
     try {
       await post(`tasks/${encodeURIComponent(b.dataset.id)}/${b.dataset.act}`);
       await loadTasks();
-    } catch (e) { toast(e.message, true); }
+    } catch (e) { island(e.message, 'error'); }
   });
 }
 $('refreshTasksBtn').onclick = loadTasks;
 
-// 夸克扫码登录
-$('qrLoginBtn').onclick = async () => {
+/* ── 夸克扫码登录（两个入口共用） ── */
+async function startQrLogin() {
   $('qrModal').classList.remove('hidden');
   $('qrCanvas').innerHTML = '';
   $('qrStatus').textContent = '正在获取二维码…';
@@ -253,7 +388,7 @@ $('qrLoginBtn').onclick = async () => {
         if (p.loggedIn) {
           clearInterval(qrPollTimer);
           $('qrModal').classList.add('hidden');
-          toast('夸克扫码登录成功');
+          island('夸克扫码登录成功', 'success');
           await refreshAll();
         } else if (p.stage === 'Expired') {
           clearInterval(qrPollTimer);
@@ -272,15 +407,20 @@ $('qrLoginBtn').onclick = async () => {
   } catch (e) {
     $('qrStatus').textContent = e.message;
   }
-};
+}
+$('qrLoginBtn').onclick = startQrLogin;
+$('qrLoginBtn2').onclick = startQrLogin;
 $('closeQrBtn').onclick = () => {
   clearInterval(qrPollTimer);
   $('qrModal').classList.add('hidden');
 };
 
+/* ── 启动 ── */
 async function refreshAll() {
   await Promise.all([loadStatus(), loadAccounts(), loadTasks()]);
 }
-initTheme();
-refreshAll().catch(e => toast(e.message, true));
+applyTheme();
+showTip();
+resetTipTimer();
+refreshAll().catch(e => island(e.message, 'error'));
 setInterval(() => loadTasks().catch(() => {}), 1500);

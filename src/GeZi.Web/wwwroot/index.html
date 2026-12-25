@@ -1,96 +1,184 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>鸽子下载 · 飞牛版</title>
-  <link rel="stylesheet" href="style.css" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鸽子下载</title>
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="topbar">
+<div class="app">
+
+  <!-- ══════ 侧栏 ══════ -->
+  <aside class="sidebar">
     <div class="brand">
-      <img class="logo" src="logo.png" alt="鸽子下载" />
-      <div>
-        <h1>鸽子下载 <span class="tag">飞牛版</span></h1>
-        <div class="subtitle">夸克 / UC / 阿里云盘 / 迅雷云盘 · 高并发多连接下载</div>
+      <img src="logo.png" alt="" class="brand-logo">
+      <div class="brand-text">
+        <div class="brand-name">鸽子下载</div>
+        <div class="brand-sub">飞牛 fnOS 版</div>
       </div>
     </div>
-    <div class="top-actions">
-      <span id="statusBadge" class="badge">检测中…</span>
-      <button id="themeBtn" class="btn ghost" title="切换主题">◐</button>
-    </div>
-  </header>
 
-  <main class="layout">
-    <section class="card" id="accountsCard">
-      <div class="card-head">
-        <h2>账号管理</h2>
+    <nav class="nav">
+      <button class="nav-item active" data-view="home">
+        <svg viewBox="0 0 24 24" class="ni"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+        解析下载
+      </button>
+      <button class="nav-item" data-view="tasks">
+        <svg viewBox="0 0 24 24" class="ni"><path d="M4 6h16M4 12h16M4 18h10"/><path d="M18 15l3 3-3 3" transform="translate(-1,-2)"/></svg>
+        下载任务
+        <span class="nav-badge hidden" id="navTaskCount"></span>
+      </button>
+      <button class="nav-item" data-view="accounts">
+        <svg viewBox="0 0 24 24" class="ni"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.4"/><path d="M15.5 14.6c2.6.2 4.3 1.6 4.9 4.4"/></svg>
+        网盘账号
+      </button>
+    </nav>
+
+    <div class="tips" id="tipsCard">
+      <div class="tips-title">小贴士</div>
+      <div class="tips-text" id="tipsText"></div>
+      <div class="tips-foot">
+        <span id="tipsIdx">1 / 8</span>
+        <button class="tips-next" id="tipsNext" title="下一条">→</button>
+      </div>
+    </div>
+
+    <div class="sidebar-foot">
+      <button id="themeBtn" class="theme-btn" title="切换主题">
+        <svg viewBox="0 0 24 24" class="ni" id="themeIcon"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>
+        <span id="themeLabel">主题：跟随系统</span>
+      </button>
+      <div class="status-line" id="statusBadge">正在连接服务…</div>
+    </div>
+  </aside>
+
+  <!-- ══════ 主内容 ══════ -->
+  <main class="main">
+    <!-- 灵动岛提示 -->
+    <div class="island" id="island"></div>
+
+    <!-- ── 解析下载 ── -->
+    <section class="view" id="view-home">
+      <div class="view-head">
+        <h1>解析下载</h1>
+        <p class="view-sub">粘贴四网盘分享链接，免转存直链下载到 NAS</p>
+      </div>
+
+      <div class="card parse-card">
+        <div class="parse-row">
+          <input id="shareText" class="input lg" type="text"
+                 placeholder="粘贴夸克 / UC / 阿里云盘 / 迅雷云盘 分享链接或完整口令" autocomplete="off">
+          <button id="parseBtn" class="btn solid">解析</button>
+        </div>
+        <div class="parse-sub">
+          <input id="passcode" class="input" type="text" placeholder="提取码（选填）" autocomplete="off">
+          <select id="parseAccount" class="input"></select>
+          <button id="qrLoginBtn" class="btn ghost">夸克扫码登录</button>
+        </div>
+      </div>
+
+      <div class="card hidden" id="parseResult">
+        <div class="card-head">
+          <h2 id="resultTitle">解析结果</h2>
+          <label class="check-all">
+            <input type="checkbox" id="selectAll" checked> 全选
+          </label>
+        </div>
+        <div class="file-list" id="fileList"></div>
+        <div class="dl-bar">
+          <div class="dl-field">
+            <label for="destDir">保存到</label>
+            <input id="destDir" class="input" type="text" placeholder="downloads（NAS 下载目录）" autocomplete="off">
+          </div>
+          <div class="dl-field">
+            <label>性能模式</label>
+            <div class="seg" id="speedMode">
+              <button data-chunk="" class="seg-item active">自动</button>
+              <button data-chunk="512" class="seg-item">标准</button>
+              <button data-chunk="1024" class="seg-item">输出</button>
+              <button data-chunk="3000" class="seg-item">超载</button>
+            </div>
+          </div>
+          <button id="startDownloadBtn" class="btn solid lg-btn">开始下载</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 下载任务 ── -->
+    <section class="view hidden" id="view-tasks">
+      <div class="view-head row">
+        <div>
+          <h1>下载任务</h1>
+          <p class="view-sub">支持暂停 / 继续 / 取消，断点续传</p>
+        </div>
+        <button id="refreshTasksBtn" class="btn ghost">刷新</button>
+      </div>
+      <div class="task-list" id="taskList"></div>
+    </section>
+
+    <!-- ── 网盘账号 ── -->
+    <section class="view hidden" id="view-accounts">
+      <div class="view-head row">
+        <div>
+          <h1>网盘账号</h1>
+          <p class="view-sub">按网盘隔离保存，凭据加密存储</p>
+        </div>
         <div class="head-actions">
-          <button id="qrLoginBtn" class="btn subtle">夸克扫码登录</button>
-          <button id="addAccountBtn" class="btn primary">+ 添加账号</button>
+          <button id="qrLoginBtn2" class="btn ghost">夸克扫码登录</button>
+          <button id="addAccountBtn" class="btn solid">添加账号</button>
         </div>
       </div>
-      <div id="accountList" class="account-list"></div>
-      <div id="accountForm" class="form-panel hidden">
-        <div class="form-row">
-          <label>网盘</label>
-          <select id="accKind">
-            <option value="Quark">夸克网盘</option>
-            <option value="Uc">UC 网盘</option>
-            <option value="Aliyun">阿里云盘</option>
-            <option value="Xunlei">迅雷云盘</option>
-          </select>
-          <label>备注</label>
-          <input id="accLabel" type="text" placeholder="可选，如：主账号" />
+
+      <div class="account-grid" id="accountList"></div>
+
+      <div class="card hidden" id="accountForm">
+        <div class="card-head"><h2>添加账号</h2></div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="accKind">网盘类型</label>
+            <select id="accKind" class="input">
+              <option value="Quark">夸克网盘</option>
+              <option value="Uc">UC 网盘</option>
+              <option value="Aliyun">阿里云盘</option>
+              <option value="Xunlei">迅雷云盘</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="accLabel">备注名称</label>
+            <input id="accLabel" class="input" type="text" placeholder="例如：主号" autocomplete="off">
+          </div>
         </div>
-        <div class="cred-hint" id="credHint"></div>
-        <div id="credFields" class="cred-fields"></div>
+        <div id="credFields"></div>
+        <div class="hint" id="credHint"></div>
         <div class="form-actions">
-          <button id="saveAccountBtn" class="btn primary">保存（加密存储）</button>
-          <button id="cancelAccountBtn" class="btn ghost">取消</button>
+          <button id="cancelAccountBtn" class="btn subtle">取消</button>
+          <button id="saveAccountBtn" class="btn solid">保存账号</button>
         </div>
       </div>
-    </section>
 
-    <section class="card" id="parseCard">
-      <div class="card-head"><h2>解析分享链接</h2><span id="parseHint" class="hint">粘贴分享链接或整段分享文案</span></div>
-      <div class="form-row">
-        <input id="shareText" class="grow" type="text" placeholder="https://pan.quark.cn/s/xxxxxxxx  或带口令的分享文案" />
-        <input id="passcode" type="text" placeholder="提取码（可选）" style="width:140px" />
-        <select id="parseAccount" style="width:170px"></select>
-        <button id="parseBtn" class="btn primary">解析</button>
+      <div class="card" id="panMatrixCard">
+        <div class="card-head"><h2>网盘支持情况</h2></div>
+        <div class="pan-matrix" id="panMatrix"></div>
       </div>
-      <div id="parseResult" class="parse-result hidden">
-        <div class="result-toolbar">
-          <span id="resultTitle" class="result-title"></span>
-          <label class="inline"><input type="checkbox" id="selectAll" checked /> 全选</label>
-          <label class="inline">目录 <input id="destDir" type="text" placeholder="默认根目录" style="width:180px" /></label>
-          <label class="inline">并发 <input id="chunkCount" type="number" min="1" max="4096" placeholder="自动" style="width:90px" /></label>
-          <button id="startDownloadBtn" class="btn primary">开始下载</button>
-        </div>
-        <div id="fileList" class="file-list"></div>
-      </div>
-    </section>
-
-    <section class="card" id="tasksCard">
-      <div class="card-head"><h2>下载任务</h2><button id="refreshTasksBtn" class="btn ghost">刷新</button></div>
-      <div id="taskList" class="task-list"></div>
     </section>
   </main>
+</div>
 
-  <div id="toast" class="toast hidden"></div>
-
-  <div id="qrModal" class="modal hidden">
-    <div class="modal-box">
-      <div class="modal-head"><h3>夸克扫码登录</h3><button id="closeQrBtn" class="btn ghost">✕</button></div>
-      <div id="qrBody" class="qr-body">
-        <div id="qrCanvas" class="qr-canvas"></div>
-        <p id="qrStatus" class="qr-status">正在获取二维码…</p>
-      </div>
+<!-- ══════ 扫码登录弹窗 ══════ -->
+<div class="modal-mask hidden" id="qrModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>夸克扫码登录</h2>
+      <button class="modal-close" id="closeQrBtn" title="关闭">×</button>
     </div>
+    <div class="qr-box" id="qrCanvas"></div>
+    <div class="qr-status" id="qrStatus">正在获取二维码…</div>
   </div>
+</div>
 
-  <script src="vendor/qrcode.js"></script>
-  <script src="app.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
