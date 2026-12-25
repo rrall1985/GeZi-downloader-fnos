@@ -27,13 +27,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
     TZ=Asia/Shanghai \
     GEZI_STATE_DIR=/data \
     GEZI_DOWNLOAD_ROOT=/downloads \
-    ASPNETCORE_URLS=http://+:8080
+    ASPNETCORE_URLS=http://+:8080 \
+    LD_LIBRARY_PATH=/opt/openssl/lib
 
 COPY --from=openssl-build /opt/openssl/lib/libssl.so.3* /opt/openssl/lib/libcrypto.so.3* /opt/openssl/lib/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
-    && cp /opt/openssl/lib/libssl.so.3* /opt/openssl/lib/libcrypto.so.3* \
-       "/usr/lib/$(dpkg --print-architecture)-linux-gnu/" \
+    && echo "/opt/openssl/lib" > /etc/ld.so.conf.d/openssl.conf \
     && ldconfig \
     && rm -rf /var/lib/apt/lists/*
 
