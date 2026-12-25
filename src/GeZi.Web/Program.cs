@@ -71,7 +71,10 @@ app.Use(async (ctx, next) =>
     if (!string.IsNullOrWhiteSpace(gatewayPrefix)
         && ctx.Request.Path.StartsWithSegments(gatewayPrefix, out var rest))
     {
-        ctx.Request.Path = rest;
+        // 关键：入口 url 不带末尾斜杠时（/app/gezi-downloader），剥离前缀后路径为空，
+        // 会被静态文件中间件当作"缺斜杠的目录"而 301 跳到站点根 → 在飞牛里打开变成桌面。
+        // 必须把空路径归一化为 "/"，直接返回应用首页。
+        ctx.Request.Path = string.IsNullOrEmpty(rest.Value) ? "/" : rest;
     }
 
     // 网关已校验 NAS 登录态，通过可信 Header 传递用户身份
