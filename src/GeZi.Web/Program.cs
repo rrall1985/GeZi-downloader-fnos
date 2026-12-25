@@ -47,8 +47,6 @@ if (!string.IsNullOrWhiteSpace(gatewaySocket))
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             if (File.Exists(gatewaySocket)) File.Delete(gatewaySocket);
             k.ListenUnixSocket(gatewaySocket);
-            try { System.Diagnostics.Process.Start("chmod", $"666 \"{gatewaySocket}\"")?.WaitForExit(2000); }
-            catch { }
             Console.WriteLine($"[GeZi] 统一网关 Unix Socket: {gatewaySocket}");
         }
         catch (Exception ex)
@@ -282,6 +280,25 @@ app.MapGet("/api/qr/image", async (HttpContext ctx) =>
 });
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
+
+// Socket 文件在服务器启动绑定时才创建，必须在启动完成后再设置权限，
+// 否则 chmod 会因文件不存在而静默失败（曾导致 Socket 权限停留在 755）
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    if (string.IsNullOrWhiteSpace(gatewaySocket)) return;
+    try
+    {
+        File.SetUnixFileMode(gatewaySocket,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite |
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite |
+            UnixFileMode.OtherRead | UnixFileMode.OtherWrite);
+        Console.WriteLine($"[GeZi] Socket 权限已设为 666: {gatewaySocket}");
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"[GeZi] 设置 Socket 权限失败: {ex.Message}");
+    }
+});
 
 app.Run();
 
