@@ -10,6 +10,4 @@ platform=all
 os_min_version=1.1.3100
 desktop_uidir=ui
 desktop_applaunchname=gezi-downloader.main
-service_port=18080
-checkport=true
 ctl_stop=true
