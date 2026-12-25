@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>GeZi.DownloadEngine</AssemblyName>
+    <RootNamespace>GeZi.DownloadEngine</RootNamespace>
+    <Product>鸽子下载</Product>
+    <AssemblyTitle>鸽子下载</AssemblyTitle>
+    <Version>2.4.5</Version>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <PathMap>$(MSBuildProjectDirectory)=/_/</PathMap>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GeZi.Core\GeZi.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>GeZi.SelfTest</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+</Project>

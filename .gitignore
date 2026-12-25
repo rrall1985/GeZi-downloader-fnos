@@ -1,0 +1,20 @@
+# .NET 构建产物
+**/bin/
+**/obj/
+
+# 本地打包产物（由 GitHub Actions 自动重新生成）
+*.fpk
+
+# 仅用于生成 fpk/ 内图标的临时副本
+/ICON.PNG
+/ICON_256.PNG
+
+# 本地运行/调试状态，切勿提交凭据
+/.gezi-test/
+/.dotnet/
+/.dotnet-home/
+/.nuget/
+/.tmp/
+/.xdg/
+*.key
+gezi.state.json

@@ -1,0 +1,13 @@
+.dotnet/
+.dotnet-home/
+.nuget/
+.tmp/
+.xdg/
+.gezi-test/
+GeZi-downloader/
+fnos-docs.txt
+dotnet-install.sh
+*.fpk
+fpk/
+**/bin/
+**/obj/

@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "gezi-downloader.main": {
+      "title": "鸽子下载",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/gezi-downloader",
+      "gatewaySocket": "app.sock",
+      "url": "/app/gezi-downloader",
+      "allUsers": true
+    }
+  }
+}

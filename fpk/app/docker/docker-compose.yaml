@@ -1,0 +1,19 @@
+services:
+  gezi-downloader:
+    image: ghcr.io/rrall1985/gezi-downloader:2.4.5
+    container_name: gezi-downloader
+    restart: unless-stopped
+    user: "${TRIM_UID:-1000}:${TRIM_GID:-1000}"
+    ports:
+      - "${TRIM_SERVICE_PORT}:8080"
+    environment:
+      TZ: "${TRIM_SYS_TIMEZONE:-Asia/Shanghai}"
+      GEZI_STATE_DIR: /data
+      GEZI_DOWNLOAD_ROOT: /downloads
+      GEZI_WEB_PASSWORD: "${gezi_web_password:-}"
+      GATEWAY_PREFIX: /app/gezi-downloader
+      GATEWAY_SOCKET: /app/target/app.sock
+    volumes:
+      - "${TRIM_PKGVAR}:/data:rw"
+      - "${TRIM_DATA_SHARE_PATHS}:/downloads:rw"
+      - "${TRIM_APPDEST}:/app/target:rw"

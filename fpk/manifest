@@ -1,0 +1,15 @@
+appname=gezi-downloader
+version=2.4.5
+display_name=鸽子下载
+desc=夸克/UC/阿里云盘/迅雷云盘高并发多连接下载器，支持分享链接解析、免转存直链、断点续传
+maintainer=rrall1985
+maintainer_url=https://github.com/rrall1985/GeZi-downloader
+distributor=rrall1985
+source=thirdparty
+platform=all
+os_min_version=1.1.3100
+desktop_uidir=ui
+desktop_applaunchname=gezi-downloader.main
+service_port=18080
+checkport=true
+ctl_stop=true
