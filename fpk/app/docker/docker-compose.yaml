@@ -1,6 +1,6 @@
 services:
   gezi-downloader:
-    image: ghcr.io/rrall1985/gezi-downloader:2.4.5
+    image: ghcr.io/rrall1985/gezi-downloader-fnos:2.4.6
     container_name: gezi-downloader
     restart: unless-stopped
     user: "${TRIM_UID:-1000}:${TRIM_GID:-1000}"
