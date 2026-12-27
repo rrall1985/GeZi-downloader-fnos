@@ -14,7 +14,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
+      
+      # 图标 PNG 以 base64 文本存放在 assets/（推送通道不支持二进制），构建前解码还原
+      - name: Materialize icon PNGs
+        run: |
+          base64 -d assets/icon-64.png.b64 > fpk/ICON.PNG
+          base64 -d assets/icon-64.png.b64 > fpk/app/ui/images/icon_64.png
+          base64 -d assets/icon-256.png.b64 > fpk/ICON_256.PNG
+          base64 -d assets/icon-256.png.b64 > fpk/app/ui/images/icon_256.png
+          base64 -d assets/logo-512.png.b64 > src/GeZi.Web/wwwroot/logo.png
+          file fpk/ICON.PNG fpk/ICON_256.PNG src/GeZi.Web/wwwroot/logo.png
       # GHCR 仓库名必须小写，故此处统一转小写，随当前仓库自动适配
       - id: image
         run: echo "name=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
