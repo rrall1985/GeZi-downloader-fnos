@@ -9,7 +9,7 @@
 - `icon-256.png.b64` → `fpk/ICON_256.PNG`、`fpk/app/ui/images/icon_256.png`
 - `logo-512.png.b64` → `src/GeZi.Web/wwwroot/logo.png`（Docker 构建时解码）
 
-CI 的 “Materialize icon PNGs” 步骤负责 fpk 图标；Dockerfile 负责 Web logo。
+Dockerfile 负责 Web logo 解码（已生效）。fpk 图标需要 CI 增加 “Materialize icon PNGs” 步骤解码，该 workflow 改动因 GitHub App 无 workflows 权限尚未推送（本地已备好）；在此之前仓库内旧 PNG 保留，fpk 图标仍为旧图。
 本地手动打包前先执行：
 
 ```sh
