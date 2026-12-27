@@ -13,6 +13,7 @@
 
 using System;
 using System.Net;
+using System.Net.Http;
 
 namespace GeZi.Core.Support
 {
@@ -33,6 +34,39 @@ namespace GeZi.Core.Support
     public static class NetworkOptions
     {
         private static volatile bool _useSystemProxy;
+
+        // 显式代理（fnOS Web 设置页注入）：mode=none/http/socks5/system。
+        // 非 null 时优先于 UseSystemProxy；密码只存内存，绝不进日志。
+        private static volatile IWebProxy _explicitProxy;
+        private static volatile string _explicitMode = "";
+
+        /// <summary>
+        /// 配置显式代理。mode=none 强制直连；system 跟随环境变量/系统代理；
+        /// http/socks5 用给定主机端口与可选凭据。只影响此后新建的 handler，
+        /// 已发起请求不受影响。密码不落日志。
+        /// </summary>
+        public static void ConfigureProxy(string mode, string host, int port,
+            string username, string password)
+        {
+            mode = (mode ?? "none").Trim().ToLowerInvariant();
+            _explicitMode = mode;
+            if (mode == "http" || mode == "socks5")
+            {
+                var uri = new Uri(mode + "://" + host.Trim() + ":" + port);
+                var proxy = new WebProxy(uri);
+                if (!string.IsNullOrEmpty(username))
+                    proxy.Credentials = new NetworkCredential(username, password ?? "");
+                _explicitProxy = proxy;
+            }
+            else
+            {
+                _explicitProxy = null;
+            }
+            ApplyGlobal();
+        }
+
+        /// <summary>当前显式代理模式（诊断用，不含主机与凭据）。</summary>
+        public static string ProxyMode => _explicitMode;
 
         /// <summary>
         /// 是否跟随 Windows 系统代理（WinINET 设置，含 PAC 脚本）。
@@ -81,7 +115,11 @@ namespace GeZi.Core.Support
         /// </summary>
         private static IWebProxy ResolveProxy()
         {
-            if (!_useSystemProxy)
+            if (_explicitProxy != null)
+                return _explicitProxy;
+            if (_explicitMode == "none")
+                return DirectProxy.Instance;
+            if (!_useSystemProxy && _explicitMode != "system")
                 return DirectProxy.Instance;
 
             try
@@ -169,7 +207,13 @@ namespace GeZi.Core.Support
             if (handler == null)
                 return;
 
-            if (!_useSystemProxy)
+            if (_explicitProxy != null)
+            {
+                handler.Proxy = _explicitProxy;
+                handler.UseProxy = true;
+                return;
+            }
+            if (_explicitMode == "none" || (!_useSystemProxy && _explicitMode != "system"))
             {
                 // 保持既有行为：不读系统代理。
                 handler.Proxy = null;
@@ -202,5 +246,44 @@ namespace GeZi.Core.Support
                 handler.UseProxy = false;
             }
         }
+        /// <summary>
+        /// 给 SocketsHttpHandler 配置代理（H2 传输层用）。语义同上：
+        /// 显式代理优先，none 直连，system 跟随环境变量/系统代理。
+        /// SOCKS5 由 SocketsHttpHandler 原生支持。
+        /// </summary>
+        public static void ApplyTo(SocketsHttpHandler handler)
+        {
+            if (handler == null)
+                return;
+            try
+            {
+                if (_explicitProxy != null)
+                {
+                    handler.Proxy = _explicitProxy;
+                    handler.UseProxy = true;
+                    return;
+                }
+                if (_explicitMode == "none" || (!_useSystemProxy && _explicitMode != "system"))
+                {
+                    handler.Proxy = null;
+                    handler.UseProxy = false;
+                    return;
+                }
+                var proxy = WebRequest.GetSystemWebProxy();
+                if (proxy == null)
+                {
+                    handler.Proxy = null;
+                    handler.UseProxy = false;
+                    return;
+                }
+                handler.Proxy = proxy;
+                handler.UseProxy = true;
+            }
+            catch
+            {
+                try { handler.Proxy = null; handler.UseProxy = false; } catch { }
+            }
+        }
+
     }
 }

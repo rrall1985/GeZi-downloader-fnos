@@ -203,6 +203,8 @@ namespace GeZi.SelfTest
         Run("credential_writeback", TestCredentialWriteback);
         Run("share_tree_expander", TestShareTreeExpander);
         Run("relative_dir_of", TestRelativeDirOf);
+        Run("job_persistence", TestJobPersistence);
+        Run("settings", TestSettings);
             }
             catch (Exception ex)
             {

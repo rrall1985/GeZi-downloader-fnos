@@ -47,6 +47,10 @@
         下载任务
         <span class="nav-badge hidden" id="navTaskCount"></span>
       </button>
+      <button class="nav-item" data-view="settings">
+        <svg viewBox="0 0 24 24" class="ni"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>
+        设置
+      </button>
       <button class="nav-item" data-view="accounts">
         <svg viewBox="0 0 24 24" class="ni"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.4"/><path d="M15.5 14.6c2.6.2 4.3 1.6 4.9 4.4"/></svg>
         网盘账号
@@ -130,9 +134,112 @@
           <h1>下载任务</h1>
           <p class="view-sub">支持暂停 / 继续 / 取消，断点续传</p>
         </div>
-        <button id="refreshTasksBtn" class="btn ghost">刷新</button>
+        <div class="head-actions">
+          <button id="clearFinishedBtn" class="btn ghost">清空历史</button>
+          <button id="refreshTasksBtn" class="btn ghost">刷新</button>
+        </div>
+      </div>
+      <div class="pending-banner hidden" id="pendingBanner">
+        <span id="pendingText"></span>
+        <button id="resumePendingBtn" class="btn solid sm">全部继续</button>
       </div>
       <div class="task-list" id="taskList"></div>
+    </section>
+
+
+    <!-- ── 设置 ── -->
+    <section class="view hidden" id="view-settings">
+      <div class="view-head">
+        <h1>设置</h1>
+        <p class="view-sub">保存后立即生效（代理对新建连接生效，下载目录对新任务生效）</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>下载</h2></div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="setDownloadSubdir">默认保存子目录（相对 NAS 下载目录）</label>
+            <input id="setDownloadSubdir" class="input" type="text" placeholder="留空 = 下载目录根" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="setMaxConcurrentTasks">同时下载任务数（1~16）</label>
+            <input id="setMaxConcurrentTasks" class="input" type="number" min="1" max="16">
+          </div>
+          <div class="field">
+            <label for="setRateLimitMB">全局限速 MB/s（0 = 不限速）</label>
+            <input id="setRateLimitMB" class="input" type="number" min="0" step="0.5">
+          </div>
+          <div class="field">
+            <label for="setDefaultChunkCount">默认单任务连接数（0 = 自动）</label>
+            <input id="setDefaultChunkCount" class="input" type="number" min="0" max="4096">
+          </div>
+          <div class="field">
+            <label for="setGlobalConcurrency">全局并发天花板（0 = 自动推导）</label>
+            <input id="setGlobalConcurrency" class="input" type="number" min="0" max="16384">
+          </div>
+          <div class="field">
+            <label for="setHistoryLimit">历史任务保留条数（10~1000）</label>
+            <input id="setHistoryLimit" class="input" type="number" min="10" max="1000">
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label for="setQuarkConcurrency">夸克并发上限</label>
+            <input id="setQuarkConcurrency" class="input" type="number" min="1" max="4096"></div>
+          <div class="field"><label for="setUcConcurrency">UC 并发上限</label>
+            <input id="setUcConcurrency" class="input" type="number" min="1" max="4096"></div>
+          <div class="field"><label for="setAliyunConcurrency">阿里云盘并发上限</label>
+            <input id="setAliyunConcurrency" class="input" type="number" min="1" max="4096"></div>
+          <div class="field"><label for="setXunleiConcurrency">迅雷云盘并发上限</label>
+            <input id="setXunleiConcurrency" class="input" type="number" min="1" max="4096"></div>
+        </div>
+        <label class="check-all"><input type="checkbox" id="setAutoResume">
+          服务重启后自动继续待续传任务（默认关，手动确认更安全）</label>
+        <div class="field" style="margin-top:12px">
+          <label for="setCompletionNotify">任务完成通知</label>
+          <select id="setCompletionNotify" class="input">
+            <option value="island">页面内提示</option>
+            <option value="browser">浏览器通知</option>
+            <option value="none">不通知</option>
+          </select>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>代理</h2></div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="setProxyMode">代理模式</label>
+            <select id="setProxyMode" class="input">
+              <option value="none">直连（默认）</option>
+              <option value="http">HTTP 代理</option>
+              <option value="socks5">SOCKS5 代理</option>
+              <option value="system">跟随系统/环境变量</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="setProxyHost">代理主机</label>
+            <input id="setProxyHost" class="input" type="text" placeholder="例如 192.168.1.10" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="setProxyPort">代理端口</label>
+            <input id="setProxyPort" class="input" type="number" min="0" max="65535">
+          </div>
+          <div class="field">
+            <label for="setProxyUsername">代理用户名（可选）</label>
+            <input id="setProxyUsername" class="input" type="text" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="setProxyPassword">代理密码（留空保持不变）</label>
+            <input id="setProxyPassword" class="input" type="password" autocomplete="new-password">
+          </div>
+          <div class="field">
+            <label class="check-all" style="margin-top:22px">
+              <input type="checkbox" id="setClearProxyPassword"> 清除已保存的代理密码</label>
+          </div>
+        </div>
+        <div class="hint" id="proxyHint">代理对新建连接生效；夸克/UC 接口对代理较敏感，无特殊网络环境建议直连。</div>
+        <div class="form-actions">
+          <button id="saveSettingsBtn" class="btn solid">保存设置</button>
+        </div>
+      </div>
     </section>
 
     <!-- ── 网盘账号 ── -->

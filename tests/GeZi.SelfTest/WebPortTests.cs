@@ -215,5 +215,143 @@ namespace GeZi.SelfTest
             Check("reldir.empty", DownloadManager.RelativeDirOf("") == ""
                 && DownloadManager.RelativeDirOf(null) == "");
         }
+        private static void TestJobPersistence()
+        {
+            // 重启恢复状态机
+            Check("job.restart_downloading_pending",
+                PersistedJob.StatusAfterRestart("downloading") == "pending");
+            Check("job.restart_queued_pending",
+                PersistedJob.StatusAfterRestart("queued") == "pending");
+            Check("job.restart_paused_kept",
+                PersistedJob.StatusAfterRestart("paused") == "paused");
+            Check("job.restart_terminal_kept",
+                PersistedJob.StatusAfterRestart("completed") == "completed"
+                && PersistedJob.StatusAfterRestart("error") == "error"
+                && PersistedJob.StatusAfterRestart("cancelled") == "cancelled");
+
+            string dir = Path.Combine(_tmp, "state-jobs");
+            var state = new GeZiState(dir);
+            var job = new PersistedJob
+            {
+                Id = "job1", Name = "a.mkv", PanKind = "Quark",
+                AccountId = "acc1", DestDir = "电影", RelativePath = "电影/a.mkv",
+                Size = 1000, Downloaded = 400, Percent = 40,
+                Status = "downloading", CreatedAt = 1000,
+                ShareId = "share1", ShareStartFid = "0", FileFid = "fid1",
+                StoredIds = new List<string> { "stored1" },
+            };
+            job.SetPasscode("code-1234");
+            job.SetFileToken("token-5678");
+            state.UpsertJob(job);
+
+            string raw = File.ReadAllText(Path.Combine(dir, "gezi.state.json"));
+            Check("job.secrets_encrypted_at_rest",
+                !raw.Contains("code-1234") && !raw.Contains("token-5678"));
+
+            var loaded = new GeZiState(dir).ListJobs();
+            Check("job.persisted_roundtrip",
+                loaded.Count == 1 && loaded[0].Name == "a.mkv"
+                && loaded[0].Downloaded == 400
+                && loaded[0].PlainPasscode() == "code-1234"
+                && loaded[0].PlainFileToken() == "token-5678"
+                && loaded[0].StoredIds.Contains("stored1"));
+
+            // 更新同一任务不重复、状态可推进到终态
+            job.Status = "completed"; job.Downloaded = 1000; job.Percent = 100;
+            state.UpsertJob(job);
+            var after = new GeZiState(dir).ListJobs();
+            Check("job.upsert_no_duplicate",
+                after.Count == 1 && after[0].Status == "completed");
+
+            // 清空历史只删终态，未完成保留
+            state.UpsertJob(new PersistedJob
+            {
+                Id = "job2", Name = "b.mkv", Status = "pending", CreatedAt = 2000,
+            });
+            int cleared = state.ClearFinishedJobs();
+            var rest = new GeZiState(dir).ListJobs();
+            Check("job.clear_finished_keeps_pending",
+                cleared == 1 && rest.Count == 1 && rest[0].Id == "job2");
+
+            Check("job.delete", state.DeleteJob("job2")
+                && new GeZiState(dir).ListJobs().Count == 0);
+        }
+
+        private static void TestSettings()
+        {
+            string dir = Path.Combine(_tmp, "state-settings");
+            var state = new GeZiState(dir);
+            var def = state.GetSettings();
+            Check("settings.defaults",
+                def.ProxyMode == "none" && !def.AutoResume
+                && def.MaxConcurrentTasks == 3 && def.XunleiConcurrency == 16);
+
+            var input = def.Clone();
+            input.DownloadSubdir = "电影/2026";
+            input.MaxBytesPerSecond = 10 * 1024 * 1024;
+            input.MaxConcurrentTasks = 99; // 应夹到 16
+            input.ProxyMode = "socks5";
+            input.ProxyHost = "127.0.0.1";
+            input.ProxyPort = 1080;
+            input.ProxyUsername = "user1";
+            input.AutoResume = true;
+            var saved = state.UpdateSettings(input, "proxy-pass-1");
+            Check("settings.clamped", saved.MaxConcurrentTasks == 16);
+            string raw = File.ReadAllText(Path.Combine(dir, "gezi.state.json"));
+            Check("settings.proxy_password_encrypted", !raw.Contains("proxy-pass-1"));
+            Check("settings.dto_no_password",
+                !saved.ToDto().ToString().Contains("proxy-pass-1"));
+
+            // 密码 null 保持、空串清除
+            var keep = state.UpdateSettings(state.GetSettings(), null);
+            Check("settings.password_kept",
+                GeZi.Core.Support.SecretProtector.UnprotectField(keep.ProxyPassword)
+                    == "proxy-pass-1");
+            var clearedPw = state.UpdateSettings(state.GetSettings(), "");
+            Check("settings.password_cleared",
+                string.IsNullOrEmpty(
+                    GeZi.Core.Support.SecretProtector.UnprotectField(clearedPw.ProxyPassword)));
+
+            // 校验：路径穿越与坏代理被拒且不落盘
+            bool threw = false;
+            try
+            {
+                var bad = state.GetSettings();
+                bad.DownloadSubdir = "../etc";
+                state.UpdateSettings(bad, null);
+            }
+            catch (ArgumentException) { threw = true; }
+            Check("settings.traversal_rejected", threw
+                && new GeZiState(dir).GetSettings().DownloadSubdir == "电影/2026");
+
+            threw = false;
+            try
+            {
+                var bad = state.GetSettings();
+                bad.ProxyMode = "http"; bad.ProxyHost = ""; bad.ProxyPort = 0;
+                state.UpdateSettings(bad, null);
+            }
+            catch (ArgumentException) { threw = true; }
+            Check("settings.bad_proxy_rejected", threw);
+
+            // 代理注入配置层：显式代理优先、none 直连
+            GeZi.Core.Support.NetworkOptions.ConfigureProxy(
+                "socks5", "127.0.0.1", 1080, "user1", "proxy-pass-1");
+            using (var handler = new System.Net.Http.HttpClientHandler())
+            {
+                GeZi.Core.Support.NetworkOptions.ApplyTo(handler);
+                Check("settings.proxy_injected_handler",
+                    handler.UseProxy && handler.Proxy != null
+                    && handler.Proxy.GetProxy(new Uri("https://example.com"))
+                        .Scheme == "socks5");
+            }
+            GeZi.Core.Support.NetworkOptions.ConfigureProxy("none", "", 0, "", "");
+            using (var handler = new System.Net.Http.HttpClientHandler())
+            {
+                GeZi.Core.Support.NetworkOptions.ApplyTo(handler);
+                Check("settings.proxy_none_direct", !handler.UseProxy);
+            }
+        }
+
     }
 }

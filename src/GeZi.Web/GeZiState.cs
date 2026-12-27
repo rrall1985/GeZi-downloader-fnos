@@ -100,6 +100,8 @@ public sealed class AccountRecord
 public sealed class PersistedState
 {
     public List<AccountRecord> Accounts { get; set; } = new();
+    public GeZiSettings Settings { get; set; } = new();
+    public List<PersistedJob> Jobs { get; set; } = new();
 }
 
 public sealed class GeZiState
@@ -145,7 +147,14 @@ public sealed class GeZiState
         try
         {
             string tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(_state, JsonOpts));
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(_state, JsonOpts));
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write,
+                       FileShare.None))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true); // 崩溃/断电时旧状态文件仍完整（原子替换兜底）
+            }
             File.Move(tmp, _path, true);
             return true;
         }
@@ -242,5 +251,105 @@ public sealed class GeZiState
             if (n > 0) Save();
             return n > 0;
         }
+    }
+
+    // ── 设置 ──────────────────────────────────────────────────────────
+
+    public GeZiSettings GetSettings()
+    {
+        lock (_lock)
+        {
+            _state.Settings ??= new GeZiSettings();
+            return _state.Settings.Clone();
+        }
+    }
+
+    /// <summary>
+    /// 保存设置。proxyPassword 语义：null = 保持原密码，空串 = 清除，
+    /// 非空 = 加密后替换。校验失败抛 ArgumentException 且不落盘。
+    /// </summary>
+    public GeZiSettings UpdateSettings(GeZiSettings input, string proxyPassword)
+    {
+        if (input == null) throw new ArgumentException("设置不能为空");
+        lock (_lock)
+        {
+            _state.Settings ??= new GeZiSettings();
+            var next = input.Clone();
+            next.ProxyPassword = proxyPassword == null
+                ? _state.Settings.ProxyPassword
+                : SecretProtector.ProtectField(proxyPassword);
+            next.ValidateAndNormalize();
+            _state.Settings = next;
+            TrimHistoryLocked();
+            Save();
+            return next.Clone();
+        }
+    }
+
+    // ── 任务持久化 ────────────────────────────────────────────────────
+
+    public List<PersistedJob> ListJobs()
+    {
+        lock (_lock)
+        {
+            _state.Jobs ??= new List<PersistedJob>();
+            var result = new List<PersistedJob>();
+            foreach (var j in _state.Jobs) result.Add(j.Clone());
+            return result;
+        }
+    }
+
+    /// <summary>新增或更新一条任务记录并落盘；终态任务超上限时删最旧历史。</summary>
+    public void UpsertJob(PersistedJob job)
+    {
+        if (job == null || string.IsNullOrEmpty(job.Id)) return;
+        lock (_lock)
+        {
+            _state.Jobs ??= new List<PersistedJob>();
+            job.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            int i = _state.Jobs.FindIndex(j => j.Id == job.Id);
+            if (i >= 0) _state.Jobs[i] = job.Clone();
+            else _state.Jobs.Add(job.Clone());
+            TrimHistoryLocked();
+            Save();
+        }
+    }
+
+    public bool DeleteJob(string id)
+    {
+        lock (_lock)
+        {
+            _state.Jobs ??= new List<PersistedJob>();
+            int n = _state.Jobs.RemoveAll(j => j.Id == id);
+            if (n > 0) Save();
+            return n > 0;
+        }
+    }
+
+    /// <summary>清空已结束（完成/失败/取消）任务，返回删除条数。</summary>
+    public int ClearFinishedJobs()
+    {
+        lock (_lock)
+        {
+            _state.Jobs ??= new List<PersistedJob>();
+            int n = _state.Jobs.RemoveAll(j => j.IsFinished);
+            if (n > 0) Save();
+            return n;
+        }
+    }
+
+    /// <summary>历史上限：只裁终态任务（最旧先删），未完成任务永不裁。</summary>
+    private void TrimHistoryLocked()
+    {
+        _state.Jobs ??= new List<PersistedJob>();
+        int limit = (_state.Settings ?? new GeZiSettings()).HistoryLimit;
+        if (limit < 10) limit = 10;
+        var finished = _state.Jobs.FindAll(j => j.IsFinished);
+        if (finished.Count <= limit) return;
+        finished.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
+        var drop = new HashSet<string>();
+        for (int i = 0; i < finished.Count - limit; i++)
+            drop.Add(finished[i].Id);
+        _state.Jobs.RemoveAll(j => drop.Contains(j.Id));
     }
 }

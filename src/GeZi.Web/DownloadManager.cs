@@ -12,6 +12,7 @@ using GeZi.Core.Api;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.DownloadEngine.Framework;
+using GeZi.DownloadEngine.Resume;
 using GeZi.DownloadEngine.Storage;
 using GeZi.Providers;
 using GeZi.Providers.Shared;
@@ -33,6 +34,21 @@ public sealed class DownloadJob
     public string Phase { get; set; } = "";
     public string Error { get; set; } = "";
     public long CreatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    public long FinishedAt { get; set; }
+
+    // 持久化/恢复所需（不含凭据与直链）
+    internal string RelativePath = "";
+    internal string ShareId = "";
+    internal string SharePasscode = "";
+    internal string ShareStartFid = "0";
+    internal string FileFid = "";
+    internal string FileToken = "";
+    internal string FileMd5 = "";
+    internal int ChunkCount;
+    internal DownloadConfiguration Config;
+    internal volatile bool Started;
+    internal volatile bool PauseRequested;
+    internal long LastPersistAt;
 
     internal IDownload Download;
     internal CancellationTokenSource Cts;
@@ -56,6 +72,9 @@ public sealed class DownloadJob
         phase = Phase,
         error = Error,
         createdAt = CreatedAt,
+        finishedAt = FinishedAt,
+        relativePath = RelativePath,
+        resumable = Status is "pending" or "paused" or "error",
     };
 }
 
@@ -64,9 +83,166 @@ public sealed class DownloadManager
     private readonly ConcurrentDictionary<string, DownloadJob> _jobs = new();
     private readonly GeZiState _state;
 
+    // 同时下载闸门：轮询式，设置改上限立即对排队任务生效
+    private readonly object _gateLock = new();
+    private int _running;
+
     public DownloadManager(GeZiState state)
     {
         _state = state;
+        try { _state?.GetSettings().ApplyToRuntime(); } catch { }
+        RestoreJobs();
+    }
+
+    public GeZiSettings Settings => _state?.GetSettings() ?? new GeZiSettings();
+
+    /// <summary>设置变更后调用：代理/限速/调度档位立即注入运行时。</summary>
+    public void ApplySettings()
+    {
+        var s = Settings;
+        s.ApplyToRuntime();
+        // 在跑任务的限速配置同步（触发引擎全局令牌桶变更）
+        foreach (var job in _jobs.Values)
+        {
+            if (job.Config != null && job.Status is "downloading" or "queued" or "paused")
+            {
+                try { job.Config.MaximumBytesPerSecond = s.MaxBytesPerSecond; } catch { }
+            }
+        }
+        DownloadConfiguration.SetGlobalRateLimit(s.MaxBytesPerSecond);
+    }
+
+    /// <summary>
+    /// 重启恢复：终态任务作为历史；下载中/排队被中断的恢复为 pending
+    /// （待续传），已暂停保持 paused。账号已删/目标文件缺失给出明确提示，
+    /// 不崩溃。自动续传由设置 AutoResume 控制（Program 启动时触发）。
+    /// </summary>
+    private void RestoreJobs()
+    {
+        if (_state == null) return;
+        List<PersistedJob> persisted;
+        try { persisted = _state.ListJobs(); }
+        catch { return; }
+        foreach (var pj in persisted)
+        {
+            string status = PersistedJob.StatusAfterRestart(pj.Status);
+            var job = new DownloadJob
+            {
+                Id = pj.Id,
+                Name = pj.Name,
+                PanKind = pj.PanKind,
+                DestDir = pj.DestDir,
+                Size = pj.Size,
+                Downloaded = pj.Downloaded,
+                Percent = pj.Percent,
+                Status = status,
+                Phase = pj.Phase ?? "",
+                Error = pj.Error ?? "",
+                CreatedAt = pj.CreatedAt,
+                FinishedAt = pj.FinishedAt,
+                AccountId = pj.AccountId,
+                RelativePath = pj.RelativePath ?? "",
+                ShareId = pj.ShareId ?? "",
+                SharePasscode = pj.PlainPasscode(),
+                ShareStartFid = string.IsNullOrEmpty(pj.ShareStartFid) ? "0" : pj.ShareStartFid,
+                FileFid = pj.FileFid ?? "",
+                FileToken = pj.PlainFileToken(),
+                FileMd5 = pj.FileMd5 ?? "",
+                ChunkCount = pj.ChunkCount,
+                StoredIds = new List<string>(pj.StoredIds ?? new List<string>()),
+                Cts = new CancellationTokenSource(),
+            };
+            if (status is "pending" or "paused")
+            {
+                job.Speed = 0;
+                job.Phase = status == "pending" ? "服务重启中断，等待续传" : "已暂停 · 可继续";
+                if (_state.FindAccount(job.AccountId) == null)
+                    job.Error = "原账号已删除，无法续传（可删除此任务）";
+                else if (string.IsNullOrEmpty(job.ShareId) || string.IsNullOrEmpty(job.FileFid))
+                    job.Error = "缺少分享信息，无法续传（可删除此任务）";
+            }
+            if (status == "completed")
+            {
+                try
+                {
+                    string file = Path.Combine(ResolveDownloadPath(job.DestDir), job.Name);
+                    if (!File.Exists(file))
+                        job.Phase = "目标文件已不存在";
+                }
+                catch { job.Phase = "目标路径不可用"; }
+            }
+            _jobs[job.Id] = job;
+            if (status != pj.Status)
+                PersistJob(job, force: true);
+        }
+    }
+
+    /// <summary>
+    /// 任务持久化：状态变化 force 立即写；进度快照节流 3 秒一次，
+    /// 崩溃最多丢最后几秒进度显示，任务本身不丢。
+    /// </summary>
+    internal void PersistJob(DownloadJob job, bool force = false)
+    {
+        if (_state == null || job == null) return;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (!force && now - job.LastPersistAt < 3000) return;
+        job.LastPersistAt = now;
+        try
+        {
+            var pj = new PersistedJob
+            {
+                Id = job.Id,
+                Name = job.Name,
+                PanKind = job.PanKind,
+                AccountId = job.AccountId ?? "",
+                DestDir = job.DestDir ?? "",
+                RelativePath = job.RelativePath ?? "",
+                Size = job.Size,
+                Downloaded = job.Downloaded,
+                Percent = job.Percent,
+                Status = job.Status,
+                Phase = job.Phase ?? "",
+                Error = job.Error ?? "",
+                CreatedAt = job.CreatedAt,
+                FinishedAt = job.FinishedAt,
+                ShareId = job.ShareId ?? "",
+                ShareStartFid = job.ShareStartFid ?? "0",
+                FileFid = job.FileFid ?? "",
+                FileMd5 = job.FileMd5 ?? "",
+                StoredIds = new List<string>(job.StoredIds ?? new List<string>()),
+                ChunkCount = job.ChunkCount,
+            };
+            pj.SetPasscode(job.SharePasscode);
+            pj.SetFileToken(job.FileToken);
+            _state.UpsertJob(pj);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[DownloadManager] 任务持久化失败 id={job.Id}：{ex.Message}");
+        }
+    }
+
+    private async Task AcquireSlotAsync(DownloadJob job)
+    {
+        while (true)
+        {
+            job.Cts.Token.ThrowIfCancellationRequested();
+            lock (_gateLock)
+            {
+                int limit = Math.Clamp(Settings.MaxConcurrentTasks, 1, 16);
+                if (!job.PauseRequested && _running < limit)
+                {
+                    _running++;
+                    return;
+                }
+            }
+            await Task.Delay(300, job.Cts.Token).ConfigureAwait(false);
+        }
+    }
+
+    private void ReleaseSlot()
+    {
+        lock (_gateLock) { if (_running > 0) _running--; }
     }
 
     /// <summary>
@@ -137,6 +313,9 @@ public sealed class DownloadManager
         return _jobs.Values.OrderByDescending(j => j.CreatedAt)
             .Select(j => (object)j.ToDto()).ToList();
     }
+
+    public int CountByStatus(params string[] statuses)
+        => _jobs.Values.Count(j => statuses.Contains(j.Status));
 
     public DownloadJob GetJob(string id)
         => _jobs.TryGetValue(id, out var job) ? job : null;
@@ -237,6 +416,8 @@ public sealed class DownloadManager
         if (account == null)
             throw new InvalidOperationException("请先选择一个已登录账号");
 
+        if (string.IsNullOrWhiteSpace(relativeDir))
+            relativeDir = Settings.DownloadSubdir;
         string destDir = ResolveDownloadPath(relativeDir);
         var provider = CreateProvider(shareRef.Kind, account, out var unsubscribe);
         if (!provider.IsLoggedIn)
@@ -273,6 +454,15 @@ public sealed class DownloadManager
             q.Enqueue(f.RelativePath);
         }
 
+        var fileByFid = new Dictionary<string, Queue<PanFileEntry>>();
+        foreach (var f in files)
+        {
+            if (string.IsNullOrEmpty(f.Fid)) continue;
+            if (!fileByFid.TryGetValue(f.Fid, out var fq))
+                fileByFid[f.Fid] = fq = new Queue<PanFileEntry>();
+            fq.Enqueue(f);
+        }
+
         var created = new List<object>();
         foreach (var link in links)
         {
@@ -300,6 +490,11 @@ public sealed class DownloadManager
             }
             Directory.CreateDirectory(jobDestDir);
 
+            PanFileEntry srcFile = null;
+            if (!string.IsNullOrEmpty(link.Fid)
+                && fileByFid.TryGetValue(link.Fid, out var fileQueue) && fileQueue.Count > 0)
+                srcFile = fileQueue.Dequeue();
+
             var job = new DownloadJob
             {
                 Id = id,
@@ -311,67 +506,23 @@ public sealed class DownloadManager
                 Provider = provider,
                 AccountId = account.Id,
                 Cts = new CancellationTokenSource(),
+                RelativePath = relPath ?? "",
+                ShareId = shareRef.ShareId ?? "",
+                SharePasscode = shareRef.Passcode ?? "",
+                ShareStartFid = shareRef.StartFid ?? "0",
+                FileFid = link.Fid ?? srcFile?.Fid ?? "",
+                FileToken = srcFile?.Token ?? "",
+                FileMd5 = link.Md5 ?? srcFile?.Md5 ?? "",
             };
             if (!string.IsNullOrEmpty(link.StoredId))
                 job.StoredIds.Add(link.StoredId);
 
-            int chunks = chunkCountOverride.HasValue && chunkCountOverride.Value > 0
-                ? Math.Clamp(chunkCountOverride.Value, 1, 4096)
-                : ChooseChunkCount(link.Size);
-
-            var cfg = new DownloadConfiguration
-            {
-                ChunkCount = chunks,
-                CheckDiskSizeBeforeDownload = true,
-                StorageMode = StorageMode.Shared,
-                MaxTryAgainOnFailover = 2,
-            };
-            if (!string.IsNullOrEmpty(link.Sha256)) cfg.ExpectedSha256 = link.Sha256;
-            if (!string.IsNullOrEmpty(link.Sha1)) cfg.ExpectedSha1 = link.Sha1;
-            if (!string.IsNullOrEmpty(link.Md5)) cfg.ExpectedMd5 = link.Md5;
-
-            var dl = DownloadBuilder.New()
-                .WithUrl(link.DownloadUrl)
-                .WithDirectory(jobDestDir)
-                .WithFileName(safeName)
-                .WithConfiguration(cfg)
-                .Build();
-
-            dl.DownloadProgressChanged += (_, e) =>
-            {
-                job.Downloaded = e.ReceivedBytesSize;
-                job.Size = e.TotalBytesToReceive > 0 ? e.TotalBytesToReceive : job.Size;
-                job.Speed = e.DisplaySpeed > 0 ? e.DisplaySpeed : e.BytesPerSecondSpeed;
-                job.Percent = e.ProgressPercentage;
-                job.ActiveChunks = e.ActiveChunks;
-                job.Phase = e.Phase ?? "";
-                job.Status = "downloading";
-            };
-            dl.DownloadFileCompleted += (_, e) =>
-            {
-                if (e.Cancelled)
-                {
-                    job.Status = "cancelled";
-                }
-                else if (e.Error != null)
-                {
-                    job.Status = "error";
-                    job.Error = e.Error.Message;
-                }
-                else
-                {
-                    job.Status = "completed";
-                    job.Percent = 100;
-                    job.Downloaded = job.Size;
-                    job.Speed = 0;
-                    job.Phase = "";
-                }
-            };
-            job.Download = dl;
+            int chunks = ResolveChunkCount(shareRef.Kind, link.Size, chunkCountOverride);
+            job.ChunkCount = chunks;
             _jobs[id] = job;
+            PersistJob(job, force: true);
             created.Add(job.ToDto());
-
-            _ = RunJobAsync(job, dl);
+            AttachDownload(job, link, jobDestDir, chunks);
         }
 
         if (created.Count == 0)
@@ -399,63 +550,351 @@ public sealed class DownloadManager
         return created;
     }
 
+    /// <summary>
+    /// 连接数决策：单次覆盖 &gt; 设置默认值 &gt; 按大小自动，
+    /// 再夹四网盘并发上限与全局并发天花板（设置页）。
+    /// </summary>
+    internal int ResolveChunkCount(PanKind kind, long size, int? overrideCount)
+    {
+        var settings = Settings;
+        int chunks = overrideCount.HasValue && overrideCount.Value > 0
+            ? overrideCount.Value
+            : settings.DefaultChunkCount > 0
+                ? settings.DefaultChunkCount
+                : ChooseChunkCount(size);
+        chunks = Math.Min(chunks, settings.PanConcurrencyFor(kind.ToString()));
+        if (settings.GlobalConcurrency > 0)
+            chunks = Math.Min(chunks, settings.GlobalConcurrency);
+        return Math.Clamp(chunks, 1, 4096);
+    }
+
+    /// <summary>
+    /// 给任务挂引擎下载：限速、.geziresume 断点续传（此前 Web 层未启用，
+    /// 重启只能整份重下）、源文件指纹、哈希信任策略与设置一致。
+    /// </summary>
+    private void AttachDownload(DownloadJob job, DownloadLink link, string destDirAbs, int chunks)
+    {
+        var settings = Settings;
+        var cfg = new DownloadConfiguration
+        {
+            ChunkCount = chunks,
+            CheckDiskSizeBeforeDownload = true,
+            StorageMode = StorageMode.Shared,
+            MaxTryAgainOnFailover = 2,
+            ResumeStore = FileResumeStore.Instance,
+            SourceKey = job.Size + "|" + (int)Enum.Parse<PanKind>(job.PanKind) + "|" + job.FileFid,
+            TrustExpectedHash = DownloadSizing.TrustsExpectedHash(
+                (int)Enum.Parse<PanKind>(job.PanKind)),
+        };
+        if (settings.MaxBytesPerSecond > 0)
+            cfg.MaximumBytesPerSecond = settings.MaxBytesPerSecond;
+        DownloadConfiguration.SetGlobalRateLimit(settings.MaxBytesPerSecond);
+        if (!string.IsNullOrEmpty(link.Sha256)) cfg.ExpectedSha256 = link.Sha256;
+        if (!string.IsNullOrEmpty(link.Sha1)) cfg.ExpectedSha1 = link.Sha1;
+        if (!string.IsNullOrEmpty(link.Md5)) cfg.ExpectedMd5 = link.Md5;
+
+        var dl = DownloadBuilder.New()
+            .WithUrl(link.DownloadUrl)
+            .WithDirectory(destDirAbs)
+            .WithFileName(job.Name)
+            .WithConfiguration(cfg)
+            .Build();
+
+        dl.DownloadProgressChanged += (_, e) =>
+        {
+            job.Downloaded = e.ReceivedBytesSize;
+            job.Size = e.TotalBytesToReceive > 0 ? e.TotalBytesToReceive : job.Size;
+            job.Speed = e.DisplaySpeed > 0 ? e.DisplaySpeed : e.BytesPerSecondSpeed;
+            job.Percent = e.ProgressPercentage;
+            job.ActiveChunks = e.ActiveChunks;
+            job.Phase = e.Phase ?? "";
+            if (!job.PauseRequested)
+                job.Status = "downloading";
+            PersistJob(job); // 节流快照
+        };
+        dl.DownloadFileCompleted += (_, e) =>
+        {
+            job.Speed = 0;
+            job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (e.Cancelled)
+            {
+                job.Status = "cancelled";
+            }
+            else if (e.Error != null)
+            {
+                job.Status = "error";
+                job.Error = e.Error.Message;
+            }
+            else
+            {
+                job.Status = "completed";
+                job.Percent = 100;
+                job.Downloaded = job.Size;
+                job.Phase = "";
+                job.Error = "";
+            }
+            PersistJob(job, force: true);
+        };
+        job.Config = cfg;
+        job.Download = dl;
+        job.Started = false;
+        _ = RunJobAsync(job, dl);
+    }
+
+
     private async Task RunJobAsync(DownloadJob job, IDownload dl)
     {
+        bool slotHeld = false;
         try
         {
+            // 同时下载闸门：超限排队，暂停中的任务不占槽
+            await AcquireSlotAsync(job).ConfigureAwait(false);
+            slotHeld = true;
+            job.Started = true;
+            if (job.Status == "queued")
+            {
+                job.Status = "downloading";
+                PersistJob(job, force: true);
+            }
             await dl.StartAsync(job.Cts.Token).ConfigureAwait(false);
+            // 引擎以完成事件为准；若事件未到而 StartAsync 已返回，按现状收尾
+            if (job.Status is "downloading" or "queued")
+            {
+                job.Status = job.Percent >= 100 ? "completed" : "error";
+                if (job.Status == "error" && string.IsNullOrEmpty(job.Error))
+                    job.Error = "下载中断";
+                job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
         }
         catch (OperationCanceledException)
         {
-            job.Status = "cancelled";
+            if (job.Status != "completed")
+                job.Status = "cancelled";
+            job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }
         catch (Exception ex)
         {
-            job.Status = "error";
-            job.Error = ex.Message;
+            if (job.Status != "completed")
+            {
+                job.Status = "error";
+                job.Error = ex.Message;
+            }
+            job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }
         finally
         {
-            if (job.Status == "completed" && job.StoredIds.Count > 0)
+            if (slotHeld) ReleaseSlot();
+            job.Speed = 0;
+            PersistJob(job, force: true);
+            if (job.Status == "completed" && job.StoredIds.Count > 0 && job.Provider != null)
             {
                 try { await job.Provider.CleanupStoredAsync(job.StoredIds).ConfigureAwait(false); }
                 catch { /* 清理失败不影响已下载文件 */ }
+                job.StoredIds.Clear();
+                PersistJob(job, force: true);
             }
             // 清理转存过程中发生的续期也回写
             PersistCredential(job.AccountId, job.Provider);
-            job.Cts.Dispose();
+            job.Download = null;
+            job.Config = null;
             if (job.UnsubscribeCredential != null)
-                job.UnsubscribeCredential();
+            {
+                var unsub = job.UnsubscribeCredential;
+                job.UnsubscribeCredential = null;
+                unsub();
+            }
             else
-                job.Provider.Dispose();
+            {
+                job.Provider?.Dispose();
+            }
+            job.Provider = null;
         }
     }
 
     public bool Pause(string id)
     {
         var job = GetJob(id);
-        if (job?.Download == null) return false;
-        job.Download.Pause();
+        if (job == null || job.Status is "completed" or "error" or "cancelled" or "pending")
+            return false;
+        job.PauseRequested = true;
+        job.Download?.Pause();
         job.Status = "paused";
+        job.Speed = 0;
+        PersistJob(job, force: true);
         return true;
     }
 
-    public bool Resume(string id)
+    /// <summary>
+    /// 继续任务：在跑的暂停任务直接引擎 Resume；重启恢复的待续传/失败任务
+    /// 凭分享引用重新取链后以同一任务 id 续传（.geziresume 断点接续）。
+    /// 返回 (ok, error)，error 可直接展示。
+    /// </summary>
+    public async Task<(bool ok, string error)> ResumeJobAsync(string id)
     {
         var job = GetJob(id);
-        if (job?.Download == null) return false;
-        job.Download.Resume();
-        job.Status = "downloading";
-        return true;
+        if (job == null) return (false, "任务不存在");
+        if (job.Download != null)
+        {
+            job.PauseRequested = false;
+            job.Download.Resume();
+            job.Status = job.Started ? "downloading" : "queued";
+            job.Error = "";
+            PersistJob(job, force: true);
+            return (true, "");
+        }
+        if (job.Status == "completed")
+            return (false, "任务已完成");
+        if (job.Status == "downloading" || job.Status == "queued")
+            return (false, "任务已在运行");
+
+        var account = _state?.FindAccount(job.AccountId);
+        if (account == null)
+        {
+            job.Error = "原账号已删除，无法续传";
+            PersistJob(job, force: true);
+            return (false, job.Error);
+        }
+        if (string.IsNullOrEmpty(job.ShareId) || string.IsNullOrEmpty(job.FileFid))
+        {
+            job.Error = "缺少分享信息，无法续传";
+            PersistJob(job, force: true);
+            return (false, job.Error);
+        }
+        if (!Enum.TryParse<PanKind>(job.PanKind, true, out var kind))
+            kind = account.Kind;
+
+        var shareRef = new PanShareRef
+        {
+            Kind = kind,
+            ShareId = job.ShareId,
+            Passcode = job.SharePasscode ?? "",
+            StartFid = string.IsNullOrEmpty(job.ShareStartFid) ? "0" : job.ShareStartFid,
+        };
+        var entry = new PanFileEntry
+        {
+            Fid = job.FileFid,
+            Name = job.Name,
+            Size = job.Size,
+            Token = job.FileToken,
+            Md5 = job.FileMd5,
+            RelativePath = job.RelativePath,
+        };
+
+        var provider = CreateProvider(kind, account, out var unsubscribe);
+        try
+        {
+            if (!provider.IsLoggedIn)
+            {
+                unsubscribe();
+                provider.Dispose();
+                job.Error = "账号登录态不可用，请重新登录后再续传";
+                PersistJob(job, force: true);
+                return (false, job.Error);
+            }
+            var links = await provider.GetShareDownloadLinksAsync(
+                shareRef, new List<PanFileEntry> { entry }).ConfigureAwait(false);
+            PersistCredential(account.Id, provider);
+            var link = links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
+            if (link == null)
+            {
+                unsubscribe();
+                provider.Dispose();
+                job.Status = "error";
+                job.Error = "分享已失效或文件不存在，无法续传";
+                job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                PersistJob(job, force: true);
+                return (false, job.Error);
+            }
+            if (!string.IsNullOrEmpty(link.StoredId)
+                && !job.StoredIds.Contains(link.StoredId))
+                job.StoredIds.Add(link.StoredId);
+            if (link.Size > 0) job.Size = link.Size;
+
+            string destDirAbs = ResolveDownloadPath(job.DestDir);
+            Directory.CreateDirectory(destDirAbs);
+            job.Provider = provider;
+            job.Cts = new CancellationTokenSource();
+            job.PauseRequested = false;
+            job.Status = "queued";
+            job.Error = "";
+            job.Phase = "续传中";
+            job.FinishedAt = 0;
+            job.UnsubscribeCredential = () => { unsubscribe(); provider.Dispose(); };
+            int chunks = ResolveChunkCount(kind, job.Size,
+                job.ChunkCount > 0 ? job.ChunkCount : (int?)null);
+            job.ChunkCount = chunks;
+            PersistJob(job, force: true);
+            AttachDownload(job, link, destDirAbs, chunks);
+            return (true, "");
+        }
+        catch (Exception ex)
+        {
+            PersistCredential(account.Id, provider);
+            unsubscribe();
+            provider.Dispose();
+            job.Status = "error";
+            job.Error = "续传取链失败：" + ex.Message;
+            job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            PersistJob(job, force: true);
+            return (false, job.Error);
+        }
+    }
+
+    /// <summary>一键继续全部待续传/已暂停任务，返回成功启动数。</summary>
+    public async Task<int> ResumePendingAsync()
+    {
+        int started = 0;
+        foreach (var job in _jobs.Values
+                     .Where(j => j.Status is "pending" or "paused")
+                     .OrderBy(j => j.CreatedAt).ToList())
+        {
+            var (ok, _) = await ResumeJobAsync(job.Id).ConfigureAwait(false);
+            if (ok) started++;
+        }
+        return started;
     }
 
     public bool Cancel(string id)
     {
         var job = GetJob(id);
-        if (job?.Download == null) return false;
-        job.Download.Stop();
+        if (job == null || job.Status is "completed" or "cancelled")
+            return false;
+        job.PauseRequested = false;
+        if (job.Download != null && job.Started)
+        {
+            try { job.Download.Stop(); } catch { }
+        }
+        try { job.Cts?.Cancel(); } catch { }
         job.Status = "cancelled";
+        job.Speed = 0;
+        job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        PersistJob(job, force: true);
         return true;
+    }
+
+    /// <summary>删除任务记录（运行中任务需先取消），同步删持久化。</summary>
+    public bool DeleteJob(string id)
+    {
+        var job = GetJob(id);
+        if (job == null) return false;
+        if (job.Status is "downloading" or "queued")
+            return false;
+        _jobs.TryRemove(id, out _);
+        _state?.DeleteJob(id);
+        return true;
+    }
+
+    /// <summary>清空已完成/失败/取消历史，返回删除条数。</summary>
+    public int ClearFinished()
+    {
+        int n = 0;
+        foreach (var job in _jobs.Values
+                     .Where(j => j.Status is "completed" or "error" or "cancelled").ToList())
+        {
+            if (_jobs.TryRemove(job.Id, out _)) n++;
+        }
+        _state?.ClearFinishedJobs();
+        return n;
     }
 
     private static int ChooseChunkCount(long size)

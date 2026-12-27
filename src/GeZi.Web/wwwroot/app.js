@@ -29,7 +29,7 @@ const CRED_HINT = {
 };
 const PAN_NAME = { Quark: '夸克网盘', Uc: 'UC 网盘', Aliyun: '阿里云盘', Xunlei: '迅雷云盘' };
 const STATE_TEXT = {
-  queued: '排队中', downloading: '下载中', paused: '已暂停',
+  queued: '排队中', downloading: '下载中', paused: '已暂停', pending: '待续传',
   completed: '已完成', cancelled: '已取消', error: '失败',
 };
 const TIPS = [
@@ -124,6 +124,14 @@ if (DEMO) {
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
+    if (path === 'settings') return opts.method === 'PUT'
+      ? JSON.parse(opts.body)
+      : { downloadSubdir: '', maxBytesPerSecond: 0, maxConcurrentTasks: 3,
+          defaultChunkCount: 0, globalConcurrency: 0, quarkConcurrency: 512,
+          ucConcurrency: 256, aliyunConcurrency: 64, xunleiConcurrency: 16,
+          proxyMode: 'none', proxyHost: '', proxyPort: 0, proxyUsername: '',
+          hasProxyPassword: false, autoResume: false,
+          completionNotify: 'island', historyLimit: 200 };
     if (path === 'share/parse') return mockParse();
     if (path === 'download') { island('演示模式：任务已模拟创建', 'success'); return [{}]; }
     if (path === 'qr/start') return { ok: false, error: '演示模式不支持扫码' };
@@ -158,6 +166,7 @@ $$('.nav-item').forEach(btn => btn.onclick = () => {
   $('view-' + btn.dataset.view).classList.remove('hidden');
   if (btn.dataset.view === 'tasks') loadTasks();
   if (btn.dataset.view === 'accounts') refreshAccountsView();
+  if (btn.dataset.view === 'settings') loadSettings();
 });
 
 /* ── 小贴士（12 秒轮换） ── */
@@ -347,6 +356,13 @@ async function loadTasks() {
   let tasks;
   try { tasks = await api('tasks'); } catch { return; }
   const running = tasks.filter(t => t.status === 'downloading' || t.status === 'queued').length;
+  const pending = tasks.filter(t => t.status === 'pending' || t.status === 'paused');
+  const banner = $('pendingBanner');
+  banner.classList.toggle('hidden', !pending.length);
+  if (pending.length)
+    $('pendingText').textContent =
+      `有 ${pending.length} 个任务等待续传（服务重启中断或已暂停），断点进度已保留。`;
+  notifyCompletions(tasks);
   const badge = $('navTaskCount');
   badge.classList.toggle('hidden', !running);
   badge.textContent = running || '';
@@ -360,10 +376,14 @@ async function loadTasks() {
     const actions = t.status === 'downloading' || t.status === 'queued'
       ? `<button class="btn ghost sm" data-act="pause" data-id="${t.id}">暂停</button>
          <button class="btn danger sm" data-act="cancel" data-id="${t.id}">取消</button>`
-      : t.status === 'paused'
-      ? `<button class="btn subtle sm" data-act="resume" data-id="${t.id}">继续</button>
-         <button class="btn danger sm" data-act="cancel" data-id="${t.id}">取消</button>`
-      : '';
+      : t.status === 'paused' || t.status === 'pending'
+      ? `<button class="btn subtle sm" data-act="resume" data-id="${t.id}">继续下载</button>
+         <button class="btn danger sm" data-act="cancel" data-id="${t.id}">取消</button>
+         <button class="btn danger sm" data-act="delete" data-id="${t.id}">删除</button>`
+      : t.status === 'error'
+      ? `<button class="btn subtle sm" data-act="resume" data-id="${t.id}">重试</button>
+         <button class="btn danger sm" data-act="delete" data-id="${t.id}">删除</button>`
+      : `<button class="btn danger sm" data-act="delete" data-id="${t.id}">删除</button>`;
     return `<div class="task-item">
       <div class="task-row">
         <span class="tname" title="${esc(t.name)}">${esc(t.name)}</span>
@@ -378,7 +398,12 @@ async function loadTasks() {
   }).join('');
   box.querySelectorAll('button[data-act]').forEach(b => b.onclick = async () => {
     try {
-      await post(`tasks/${encodeURIComponent(b.dataset.id)}/${b.dataset.act}`);
+      if (b.dataset.act === 'delete') {
+        if (!confirm('删除这条任务记录？已下载文件不会被删除。')) return;
+        await api('tasks/' + encodeURIComponent(b.dataset.id), { method: 'DELETE' });
+      } else {
+        await post(`tasks/${encodeURIComponent(b.dataset.id)}/${b.dataset.act}`);
+      }
       await loadTasks();
     } catch (e) { island(e.message, 'error'); }
   });
@@ -432,6 +457,114 @@ $('closeQrBtn').onclick = () => {
   $('qrModal').classList.add('hidden');
 };
 
+
+/* ── 设置页 ── */
+let currentSettings = null;
+const completedSeen = new Set();
+let firstTaskLoad = true;
+function notifyCompletions(tasks) {
+  const mode = currentSettings?.completionNotify || 'island';
+  for (const t of tasks) {
+    if (t.status !== 'completed') continue;
+    if (!completedSeen.has(t.id)) {
+      completedSeen.add(t.id);
+      if (firstTaskLoad || mode === 'none') continue;
+      if (mode === 'browser' && 'Notification' in window
+          && Notification.permission === 'granted') {
+        new Notification('鸽子下载完成', { body: t.name });
+      } else {
+        island('下载完成：' + t.name, 'success');
+      }
+    }
+  }
+  firstTaskLoad = false;
+}
+async function loadSettings() {
+  try {
+    const s = await api('settings');
+    currentSettings = s;
+    $('setDownloadSubdir').value = s.downloadSubdir || '';
+    $('setMaxConcurrentTasks').value = s.maxConcurrentTasks;
+    $('setRateLimitMB').value = s.maxBytesPerSecond
+      ? (s.maxBytesPerSecond / 1048576) : 0;
+    $('setDefaultChunkCount').value = s.defaultChunkCount;
+    $('setGlobalConcurrency').value = s.globalConcurrency;
+    $('setHistoryLimit').value = s.historyLimit;
+    $('setQuarkConcurrency').value = s.quarkConcurrency;
+    $('setUcConcurrency').value = s.ucConcurrency;
+    $('setAliyunConcurrency').value = s.aliyunConcurrency;
+    $('setXunleiConcurrency').value = s.xunleiConcurrency;
+    $('setAutoResume').checked = !!s.autoResume;
+    $('setCompletionNotify').value = s.completionNotify || 'island';
+    $('setProxyMode').value = s.proxyMode || 'none';
+    $('setProxyHost').value = s.proxyHost || '';
+    $('setProxyPort').value = s.proxyPort || 0;
+    $('setProxyUsername').value = s.proxyUsername || '';
+    $('setProxyPassword').value = '';
+    $('setProxyPassword').placeholder = s.hasProxyPassword
+      ? '已保存（留空保持不变）' : '未设置';
+    $('setClearProxyPassword').checked = false;
+    if (s.downloadSubdir)
+      $('destDir').placeholder = s.downloadSubdir + '（设置中的默认目录）';
+  } catch (e) { island(e.message, 'error'); }
+}
+$('saveSettingsBtn').onclick = async () => {
+  const num = (id) => Number($(id).value) || 0;
+  const body = {
+    downloadSubdir: $('setDownloadSubdir').value.trim(),
+    maxConcurrentTasks: num('setMaxConcurrentTasks'),
+    maxBytesPerSecond: Math.round(num('setRateLimitMB') * 1048576),
+    defaultChunkCount: num('setDefaultChunkCount'),
+    globalConcurrency: num('setGlobalConcurrency'),
+    historyLimit: num('setHistoryLimit'),
+    quarkConcurrency: num('setQuarkConcurrency'),
+    ucConcurrency: num('setUcConcurrency'),
+    aliyunConcurrency: num('setAliyunConcurrency'),
+    xunleiConcurrency: num('setXunleiConcurrency'),
+    autoResume: $('setAutoResume').checked,
+    completionNotify: $('setCompletionNotify').value,
+    proxyMode: $('setProxyMode').value,
+    proxyHost: $('setProxyHost').value.trim(),
+    proxyPort: num('setProxyPort'),
+    proxyUsername: $('setProxyUsername').value.trim(),
+    proxyPassword: $('setProxyPassword').value,
+    clearProxyPassword: $('setClearProxyPassword').checked,
+  };
+  if ((body.proxyMode === 'http' || body.proxyMode === 'socks5')
+      && (!body.proxyHost || body.proxyPort < 1 || body.proxyPort > 65535)) {
+    island('请填写有效的代理主机与端口', 'error');
+    return;
+  }
+  try {
+    if (body.completionNotify === 'browser' && 'Notification' in window
+        && Notification.permission === 'default') {
+      await Notification.requestPermission();
+    }
+    currentSettings = await api('settings', {
+      method: 'PUT', body: JSON.stringify(body),
+    });
+    $('setProxyPassword').value = '';
+    island('设置已保存并生效', 'success');
+    await loadSettings();
+  } catch (e) { island(e.message, 'error'); }
+};
+$('resumePendingBtn').onclick = async () => {
+  try {
+    const r = await post('tasks/resume-pending');
+    island(r.started ? `已继续 ${r.started} 个任务` : '没有可继续的任务',
+      r.started ? 'success' : 'error');
+    await loadTasks();
+  } catch (e) { island(e.message, 'error'); }
+};
+$('clearFinishedBtn').onclick = async () => {
+  if (!confirm('清空已完成/失败/取消的任务历史？已下载文件不会被删除。')) return;
+  try {
+    const r = await post('tasks/clear-finished');
+    island(`已清空 ${r.deleted ?? 0} 条历史`, 'success');
+    await loadTasks();
+  } catch (e) { island(e.message, 'error'); }
+};
+
 /* ── 启动 ── */
 async function refreshAll() {
   await Promise.all([loadStatus(), loadAccounts(), loadTasks()]);
@@ -439,5 +572,5 @@ async function refreshAll() {
 applyTheme();
 showTip();
 resetTipTimer();
-refreshAll().catch(e => island(e.message, 'error'));
+refreshAll().then(() => loadSettings()).catch(e => island(e.message, 'error'));
 setInterval(() => loadTasks().catch(() => {}), 1500);

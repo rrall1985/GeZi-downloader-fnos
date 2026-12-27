@@ -1084,6 +1084,16 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// <summary>
     /// The maximum bytes per second that can be transferred through the base stream.
     /// </summary>
+    /// <summary>
+    /// 设置全局限速令牌桶总速率（字节/秒，&lt;=0 不限速），立即对所有
+    /// 在飞分片生效。Web 设置页与建任务时调用；仅设实例属性
+    /// MaximumBytesPerSecond 时要等分片构造后变更才触发，这里直接注入。
+    /// </summary>
+    public static void SetGlobalRateLimit(long bytesPerSecond)
+    {
+        GlobalRateLimiter.Instance.SetRate(bytesPerSecond > 0 ? bytesPerSecond : 0);
+    }
+
     public long MaximumBytesPerSecond
     {
         get => _maximumBytesPerSecond;

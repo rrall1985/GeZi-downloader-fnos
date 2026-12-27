@@ -21,6 +21,8 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim AS build
 WORKDIR /src
 COPY . .
 RUN dotnet publish src/GeZi.Web/GeZi.Web.csproj -c Release -o /app/publish --nologo /p:UseAppHost=false
+# Web logo 以 base64 文本存放在 assets/（推送通道不支持二进制），构建时解码还原
+RUN base64 -d assets/logo-512.png.b64 > /app/publish/wwwroot/logo.png
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0-bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive \

@@ -145,11 +145,8 @@ app.MapGet("/api/status", (GeZiState state, DownloadManager mgr) => Results.Ok(n
         ConcurrencyBudget.AvailableMemoryBytes(), ConcurrencyBudget.CpuCount(), 0),
     downloadRoot = DownloadManager.DownloadRoot,
     accounts = state.ListAccounts().Count,
-    runningTasks = mgr.ListJobs().Count(j =>
-    {
-        var d = (Dictionary<string, object>)j;
-        return (string)d["status"] == "downloading" || (string)d["status"] == "queued";
-    }),
+    runningTasks = mgr.CountByStatus("downloading", "queued"),
+    pendingTasks = mgr.CountByStatus("pending", "paused"),
     pans = PanProviderRegistry.All.Select(k => new
     {
         kind = k.ToString(),
@@ -249,10 +246,63 @@ app.MapPost("/api/download", async (HttpContext ctx, GeZiState state, DownloadMa
 app.MapGet("/api/tasks", (DownloadManager mgr) => Results.Ok(mgr.ListJobs()));
 app.MapPost("/api/tasks/{id}/pause", (string id, DownloadManager mgr) =>
     Results.Ok(new { ok = mgr.Pause(id) }));
-app.MapPost("/api/tasks/{id}/resume", (string id, DownloadManager mgr) =>
-    Results.Ok(new { ok = mgr.Resume(id) }));
+app.MapPost("/api/tasks/{id}/resume", async (string id, DownloadManager mgr) =>
+{
+    var (ok, error) = await mgr.ResumeJobAsync(id);
+    return ok ? Results.Ok(new { ok = true })
+        : Results.BadRequest(new { ok = false, error });
+});
 app.MapPost("/api/tasks/{id}/cancel", (string id, DownloadManager mgr) =>
     Results.Ok(new { ok = mgr.Cancel(id) }));
+app.MapDelete("/api/tasks/{id}", (string id, DownloadManager mgr) =>
+    Results.Ok(new { ok = mgr.DeleteJob(id) }));
+app.MapPost("/api/tasks/clear-finished", (DownloadManager mgr) =>
+    Results.Ok(new { ok = true, deleted = mgr.ClearFinished() }));
+app.MapPost("/api/tasks/resume-pending", async (DownloadManager mgr) =>
+    Results.Ok(new { ok = true, started = await mgr.ResumePendingAsync() }));
+
+// ── 设置页 ──
+app.MapGet("/api/settings", (GeZiState state) => Results.Ok(state.GetSettings().ToDto()));
+app.MapPut("/api/settings", async (HttpContext ctx, GeZiState state, DownloadManager mgr) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        var cur = state.GetSettings();
+        var next = new GeZiSettings
+        {
+            DownloadSubdir = GetStr(root, "downloadSubdir"),
+            MaxBytesPerSecond = GetLong(root, "maxBytesPerSecond"),
+            MaxConcurrentTasks = GetInt(root, "maxConcurrentTasks", cur.MaxConcurrentTasks),
+            DefaultChunkCount = GetInt(root, "defaultChunkCount", 0),
+            GlobalConcurrency = GetInt(root, "globalConcurrency", 0),
+            QuarkConcurrency = GetInt(root, "quarkConcurrency", cur.QuarkConcurrency),
+            UcConcurrency = GetInt(root, "ucConcurrency", cur.UcConcurrency),
+            AliyunConcurrency = GetInt(root, "aliyunConcurrency", cur.AliyunConcurrency),
+            XunleiConcurrency = GetInt(root, "xunleiConcurrency", cur.XunleiConcurrency),
+            ProxyMode = GetStr(root, "proxyMode"),
+            ProxyHost = GetStr(root, "proxyHost"),
+            ProxyPort = GetInt(root, "proxyPort", 0),
+            ProxyUsername = GetStr(root, "proxyUsername"),
+            AutoResume = GetBool(root, "autoResume"),
+            CompletionNotify = GetStr(root, "completionNotify"),
+            HistoryLimit = GetInt(root, "historyLimit", cur.HistoryLimit),
+        };
+        // proxyPassword：缺省/空 = 保持原密码；clearProxyPassword=true = 清除
+        string proxyPassword = null;
+        if (GetBool(root, "clearProxyPassword")) proxyPassword = "";
+        else if (!string.IsNullOrEmpty(GetStr(root, "proxyPassword")))
+            proxyPassword = GetStr(root, "proxyPassword");
+        var saved = state.UpdateSettings(next, proxyPassword);
+        mgr.ApplySettings();
+        return Results.Ok(saved.ToDto());
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { ok = false, error = ex.Message });
+    }
+});
 
 // 夸克扫码登录（无需 WebView2，走内置 OpenSSL 通道）
 app.MapPost("/api/qr/start", async () =>
@@ -327,7 +377,35 @@ app.Lifetime.ApplicationStarted.Register(() =>
     }
 });
 
+// 重启自动续传（设置开启时）：后台启动，不阻塞服务就绪
+if (app.Services.GetRequiredService<GeZiState>().GetSettings().AutoResume)
+{
+    var mgr = app.Services.GetRequiredService<DownloadManager>();
+    _ = Task.Run(async () =>
+    {
+        try
+        {
+            int started = await mgr.ResumePendingAsync();
+            if (started > 0)
+                Console.WriteLine($"[GeZi] 自动续传已启动 {started} 个待续传任务");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[GeZi] 自动续传失败：{ex.Message}");
+        }
+    });
+}
+
 app.Run();
 
 static string GetStr(JsonElement root, string name)
     => root.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null ? v.GetString() ?? "" : "";
+
+static long GetLong(JsonElement root, string name)
+    => root.TryGetProperty(name, out var v) && v.TryGetInt64(out var n) ? n : 0;
+
+static int GetInt(JsonElement root, string name, int fallback)
+    => root.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : fallback;
+
+static bool GetBool(JsonElement root, string name)
+    => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;

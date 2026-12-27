@@ -589,6 +589,8 @@ namespace GeZi.DownloadEngine.Transport
                 EnableMultipleHttp2Connections = true,
                 PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
             };
+            // 代理与 API 层一致（设置页显式代理/直连），否则半通状态
+            NetworkOptions.ApplyTo(handler);
 
             var client = new HttpClient(handler)
             {
