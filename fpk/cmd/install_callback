@@ -1,5 +1,18 @@
 #!/bin/bash
 
 ### This script is called after the user installs the application.
+### 图标 PNG 以 base64 文本随包发布（推送通道不支持二进制），安装后解码覆盖旧图标。
+
+IMG_DIR="${TRIM_APPDEST:-}/ui/images"
+APP_DIR="/var/apps/${TRIM_APPNAME:-gezi-downloader}"
+
+if [ -n "${TRIM_APPDEST:-}" ] && [ -d "$IMG_DIR" ]; then
+  base64 -d "$IMG_DIR/icon_64.png.b64" > "$IMG_DIR/icon_64.png" 2>/dev/null || true
+  base64 -d "$IMG_DIR/icon_256.png.b64" > "$IMG_DIR/icon_256.png" 2>/dev/null || true
+  if [ -d "$APP_DIR" ]; then
+    base64 -d "$IMG_DIR/icon_64.png.b64" > "$APP_DIR/ICON.PNG" 2>/dev/null || true
+    base64 -d "$IMG_DIR/icon_256.png.b64" > "$APP_DIR/ICON_256.PNG" 2>/dev/null || true
+  fi
+fi
 
 exit 0
