@@ -61,6 +61,26 @@ public sealed class AccountRecord
         UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     }
 
+    public AccountRecord Clone()
+    {
+        return new AccountRecord
+        {
+            Id = Id,
+            Kind = Kind,
+            Label = Label,
+            QuarkCookie = QuarkCookie,
+            UcCookie = UcCookie,
+            RefreshToken = RefreshToken,
+            AccessToken = AccessToken,
+            AliyunDeviceId = AliyunDeviceId,
+            AliyunDevicePrivateKey = AliyunDevicePrivateKey,
+            PanToken = PanToken,
+            CaptchaToken = CaptchaToken,
+            DeviceId = DeviceId,
+            UpdatedAt = UpdatedAt,
+        };
+    }
+
     public object ToPublicDto()
     {
         var c = ToCredential();
@@ -90,10 +110,15 @@ public sealed class GeZiState
     private PersistedState _state = new();
 
     public GeZiState()
-    {
-        string dir = Environment.GetEnvironmentVariable("GEZI_STATE_DIR")
+        : this(Environment.GetEnvironmentVariable("GEZI_STATE_DIR")
             ?? Environment.GetEnvironmentVariable("TRIM_PKGVAR")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "GeZi");
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "GeZi"))
+    {
+    }
+
+    /// <summary>指定状态目录构造（自测用临时目录，避免碰真实账号状态）。</summary>
+    public GeZiState(string dir)
+    {
         Directory.CreateDirectory(dir);
         _path = Path.Combine(dir, "gezi.state.json");
         Load();
@@ -115,17 +140,19 @@ public sealed class GeZiState
         }
     }
 
-    private void Save()
+    private bool Save()
     {
         try
         {
             string tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(_state, JsonOpts));
             File.Move(tmp, _path, true);
+            return true;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[GeZiState] 保存状态失败：{ex.Message}");
+            return false;
         }
     }
 
@@ -144,9 +171,43 @@ public sealed class GeZiState
         if (string.IsNullOrEmpty(id)) return null;
         lock (_lock)
         {
+            // 返回克隆：回写会在锁内改字段，调用方拿着活引用读凭据可能撕裂
             foreach (var a in _state.Accounts)
-                if (a.Id == id) return a;
+                if (a.Id == id) return a.Clone();
             return null;
+        }
+    }
+
+    /// <summary>
+    /// 把 provider 内部刷新后的凭据快照回写到指定账号并持久化。
+    /// 只合并非空且确有变化的字段（见 PanCredential.MergeNonEmptyFrom），
+    /// 无变化不写盘——这就是防抖：续期事件可以随便触发，落盘只发生在
+    /// 凭据真的轮换时（频率极低，且阿里 refresh_token 单次有效必须立即落盘，
+    /// 不能攒批延迟）。日志只记账号 id 与字段名，绝不记值。
+    /// 返回变化字段名列表；账号不存在或无变化返回空列表。
+    /// </summary>
+    public List<string> UpdateCredential(string accountId, PanCredential snapshot)
+    {
+        if (string.IsNullOrEmpty(accountId) || snapshot == null)
+            return new List<string>();
+        lock (_lock)
+        {
+            AccountRecord rec = null;
+            foreach (var a in _state.Accounts)
+                if (a.Id == accountId) { rec = a; break; }
+            if (rec == null)
+                return new List<string>();
+
+            var current = rec.ToCredential();
+            var changed = current.MergeNonEmptyFrom(snapshot);
+            if (changed.Count == 0)
+                return changed;
+
+            rec.FromCredential(current);
+            bool saved = Save();
+            Console.WriteLine(
+                $"[GeZiState] 凭据续期回写 account={accountId} fields={string.Join(",", changed)} saved={saved}");
+            return changed;
         }
     }
 
@@ -169,7 +230,7 @@ public sealed class GeZiState
             rec.Label = string.IsNullOrWhiteSpace(label) ? PanUrlParser.DisplayNameOf(kind) : label.Trim();
             rec.FromCredential(cred);
             Save();
-            return rec;
+            return rec.Clone();
         }
     }
 

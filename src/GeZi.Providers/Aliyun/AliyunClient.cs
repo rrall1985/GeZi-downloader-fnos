@@ -320,6 +320,18 @@ namespace GeZi.Providers.Aliyun
         }
 
         /// <summary>
+        /// 凭据被内部刷新后触发（refresh_token 轮换、access_token 更新、
+        /// 设备 ID/私钥首次生成），供上层回写持久化。refresh_token 单次
+        /// 有效，轮换后不落盘下次启动必然掉登录。
+        /// </summary>
+        public event Action CredentialChanged;
+
+        private void RaiseCredentialChanged()
+        {
+            try { CredentialChanged?.Invoke(); } catch { /* 订阅方落盘失败不能炸掉续期流程 */ }
+        }
+
+        /// <summary>
         /// 设备 ID（32 hex）。首次使用时自动生成，调用方应持久化后回传，
         /// 否则每次启动都会被服务端当成新设备（官网「已登录设备」列表会堆积）。
         /// </summary>
@@ -520,6 +532,7 @@ namespace GeZi.Providers.Aliyun
                 _accessTokenExpiresAt = expiresIn > 300
                     ? DateTime.UtcNow.AddSeconds(expiresIn - 300)
                     : DateTime.UtcNow.AddSeconds(60);
+                RaiseCredentialChanged();
             }
             finally
             {
@@ -659,10 +672,19 @@ namespace GeZi.Providers.Aliyun
 
             await EnsureAccessTokenAsync(cancel).ConfigureAwait(false);
 
+            bool deviceGenerated = false;
             if (string.IsNullOrEmpty(_devicePrivateKey))
+            {
                 _devicePrivateKey = AliyunSignature.NewPrivateKeyHex();
+                deviceGenerated = true;
+            }
             if (string.IsNullOrEmpty(_deviceId))
+            {
                 _deviceId = NewHexId();
+                deviceGenerated = true;
+            }
+            if (deviceGenerated)
+                RaiseCredentialChanged();
 
             // user_id 是签名摘要的一部分，必须先拿到
             if (string.IsNullOrEmpty(_userId))

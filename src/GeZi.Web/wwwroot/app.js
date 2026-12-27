@@ -274,16 +274,33 @@ async function parseShare() {
       accountId: $('parseAccount').value,
     });
     currentShare = res.share;
-    currentEntries = res.entries.filter(e => !e.isDir);
-    $('resultTitle').textContent = `${res.share.kindName || PAN_NAME[res.share.kind] || ''} · 共 ${currentEntries.length} 个文件`;
-    $('fileList').innerHTML = currentEntries.map((e, i) => `
-      <label class="file-item">
+    // 递归解析结果是先序扁平列表（含目录项）：目录行只展示层级不可勾选，
+    // 文件行按 depth 缩进、显示相对路径，勾选后按相对路径保持目录结构落盘
+    currentEntries = res.entries;
+    const fileCount = currentEntries.filter(e => !e.isDir).length;
+    const dirCount = currentEntries.length - fileCount;
+    $('resultTitle').textContent =
+      `${res.share.kindName || PAN_NAME[res.share.kind] || ''} · 共 ${fileCount} 个文件`
+      + (dirCount ? ` · ${dirCount} 个文件夹` : '');
+    $('fileList').innerHTML = currentEntries.map((e, i) => {
+      const indent = `style="padding-left:${12 + (e.depth || 0) * 18}px"`;
+      if (e.isDir) return `
+      <div class="file-item dir-item" ${indent}>
+        <span class="fname" title="${esc(e.relativePath || e.name)}">📁 ${esc(e.name)}</span>
+        <span class="fsize"></span>
+      </div>`;
+      return `
+      <label class="file-item" ${indent}>
         <input type="checkbox" data-i="${i}" checked>
-        <span class="fname" title="${esc(e.name)}">${esc(e.name)}</span>
+        <span class="fname" title="${esc(e.relativePath || e.name)}">${esc(e.name)}</span>
         <span class="fsize">${fmtSize(e.size)}</span>
-      </label>`).join('');
+      </label>`;
+    }).join('');
     $('parseResult').classList.remove('hidden');
-    island(`解析成功：${currentEntries.length} 个文件`, 'success');
+    if (res.truncated) island(`解析已截断：${res.truncateReason || '条目过多'}`, 'error');
+    else if (res.errors && res.errors.length)
+      island(`解析成功：${fileCount} 个文件，${res.errors.length} 个文件夹展开失败`, 'error');
+    else island(`解析成功：${fileCount} 个文件`, 'success');
     $('parseResult').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (e) { island(e.message, 'error'); }
   finally { btn.disabled = false; }

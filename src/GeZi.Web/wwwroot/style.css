@@ -215,6 +215,7 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 }
 .file-item:last-child { border-bottom: none; }
 .file-item:hover { background: var(--surface-alt); }
+.file-item.dir-item { cursor: default; color: var(--text-secondary); font-weight: 600; }
 .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fsize { color: var(--text-tertiary); font-size: 12px; flex: none; }
 

@@ -197,7 +197,10 @@ app.MapPost("/api/share/parse", async (HttpContext ctx, GeZiState state, Downloa
     string passcode = GetStr(body.RootElement, "passcode");
     string accountId = GetStr(body.RootElement, "accountId");
     var account = state.FindAccount(accountId);
-    return Results.Ok(await mgr.ParseShareAsync(text, passcode, account));
+    // recursive 缺省 true（递归展开子文件夹）；显式 false 时保持旧单层行为
+    bool recursive = !body.RootElement.TryGetProperty("recursive", out var r)
+        || r.ValueKind != JsonValueKind.False;
+    return Results.Ok(await mgr.ParseShareAsync(text, passcode, account, recursive));
 });
 
 app.MapPost("/api/download", async (HttpContext ctx, GeZiState state, DownloadManager mgr) =>
@@ -230,6 +233,7 @@ app.MapPost("/api/download", async (HttpContext ctx, GeZiState state, DownloadMa
                 Size = f.TryGetProperty("size", out var s) && s.TryGetInt64(out var sz) ? sz : 0,
                 Token = GetStr(f, "token"),
                 Md5 = GetStr(f, "md5"),
+                RelativePath = GetStr(f, "relativePath"),
             });
         }
     }

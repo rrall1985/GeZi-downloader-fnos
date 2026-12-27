@@ -141,6 +141,34 @@ namespace GeZi.Providers.Uc
             get { return _session.BuildCookieString(); }
         }
 
+        /// <summary>
+        /// 会话 Cookie 被服务端 Set-Cookie 更新后触发，供上层回写持久化
+        /// （UC 的 __puus 轮换走这条路，没有夸克那种显式续期接口调用）。
+        /// </summary>
+        public event Action CredentialChanged;
+
+        private void RaiseCredentialChanged()
+        {
+            try { CredentialChanged?.Invoke(); } catch { /* 订阅方落盘失败不能炸掉请求流程 */ }
+        }
+
+        /// <summary>
+        /// 把临时 QuarkClient(Kind=Uc) 会话里刷新到的 Cookie 合并回本会话。
+        /// 委托调用（列自有目录/容量/删除）里发生的 __puus 续期若不带回来，
+        /// 回写快照拿到的仍是旧值。
+        /// </summary>
+        private void MergeCookieFrom(QuarkClient q)
+        {
+            try
+            {
+                string before = CookieStr;
+                _session.SeedCookies(q.CookieStr);
+                if (!string.Equals(before, CookieStr, StringComparison.Ordinal))
+                    RaiseCredentialChanged();
+            }
+            catch { /* 合并失败不影响委托调用本身的结果 */ }
+        }
+
         // ---------------- 分享 ----------------
 
         /// <summary>用分享 ID（+提取码）换 stoken。</summary>
@@ -457,8 +485,12 @@ namespace GeZi.Providers.Uc
         {
             using (var q = new QuarkClient(CookieStr, PanKind.Uc))
             {
-                return await q.ListDirAsync(string.IsNullOrEmpty(parentId) ? "0" : parentId)
-                    .ConfigureAwait(false);
+                try
+                {
+                    return await q.ListDirAsync(string.IsNullOrEmpty(parentId) ? "0" : parentId)
+                        .ConfigureAwait(false);
+                }
+                finally { MergeCookieFrom(q); }
             }
         }
 
@@ -469,8 +501,12 @@ namespace GeZi.Providers.Uc
             {
                 using (var q = new QuarkClient(CookieStr, PanKind.Uc))
                 {
-                    var (total, used) = await q.GetCapacityAsync().ConfigureAwait(false);
-                    return new PanSpaceInfo { Total = total, Used = used };
+                    try
+                    {
+                        var (total, used) = await q.GetCapacityAsync().ConfigureAwait(false);
+                        return new PanSpaceInfo { Total = total, Used = used };
+                    }
+                    finally { MergeCookieFrom(q); }
                 }
             }
             catch
@@ -716,12 +752,15 @@ namespace GeZi.Providers.Uc
                 throw new QuarkApiException("网络请求失败: " + ex.Message);
             }
 
+            string cookieBefore = CookieStr;
             foreach (var c in raw.Cookies)
             {
                 if (string.IsNullOrEmpty(c.Key) || string.IsNullOrEmpty(c.Value))
                     continue;
                 _session.SetCookie(c.Key, c.Value);
             }
+            if (!string.Equals(cookieBefore, CookieStr, StringComparison.Ordinal))
+                RaiseCredentialChanged();
 
             string text = raw.Body ?? "";
             if (raw.StatusCode < 200 || raw.StatusCode >= 300)
@@ -975,8 +1014,12 @@ namespace GeZi.Providers.Uc
             // 与 ListOwnDirAsync 同一个做法：临时建一个 QuarkClient(Kind=Uc) 干活，用完即弃。
             using (var q = new QuarkClient(CookieStr, PanKind.Uc))
             {
-                await q.DeleteAsync(fileIds).ConfigureAwait(false);
-                try { await q.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { /* 删除的第一步（进回收站）已成功；彻底清空回收站失败只让文件暂留回收站占配额。 */ }
+                try
+                {
+                    await q.DeleteAsync(fileIds).ConfigureAwait(false);
+                    try { await q.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { /* 删除的第一步（进回收站）已成功；彻底清空回收站失败只让文件暂留回收站占配额。 */ }
+                }
+                finally { MergeCookieFrom(q); }
             }
         }
 

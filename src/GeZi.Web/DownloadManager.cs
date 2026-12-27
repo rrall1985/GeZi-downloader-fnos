@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using GeZi.Core.Api;
 using GeZi.Core.Models;
+using GeZi.Core.Support;
 using GeZi.DownloadEngine.Framework;
 using GeZi.DownloadEngine.Storage;
 using GeZi.Providers;
@@ -36,6 +37,8 @@ public sealed class DownloadJob
     internal IDownload Download;
     internal CancellationTokenSource Cts;
     internal IPanProvider Provider;
+    internal string AccountId;
+    internal Action UnsubscribeCredential;
     internal List<string> StoredIds = new();
 
     public object ToDto() => new
@@ -59,6 +62,45 @@ public sealed class DownloadJob
 public sealed class DownloadManager
 {
     private readonly ConcurrentDictionary<string, DownloadJob> _jobs = new();
+    private readonly GeZiState _state;
+
+    public DownloadManager(GeZiState state)
+    {
+        _state = state;
+    }
+
+    /// <summary>
+    /// 创建 provider 并挂凭据续期回写：内部刷新事件触发时立即取快照
+    /// 回写 GeZiState（无变化不写盘）。返回退订动作，provider 释放前调用。
+    /// </summary>
+    private IPanProvider CreateProvider(PanKind kind, AccountRecord account, out Action unsubscribe)
+    {
+        var provider = PanProviderRegistry.Create(kind,
+            account == null ? new PanCredential() : account.ToCredential());
+        unsubscribe = () => { };
+        if (account != null && _state != null)
+        {
+            string accountId = account.Id;
+            unsubscribe = CredentialSnapshot.SubscribeChanged(provider,
+                () => PersistCredential(accountId, provider));
+        }
+        return provider;
+    }
+
+    /// <summary>取 provider 当前凭据快照回写；失败只记日志不影响主流程。</summary>
+    private void PersistCredential(string accountId, IPanProvider provider)
+    {
+        try
+        {
+            if (_state == null || string.IsNullOrEmpty(accountId) || provider == null)
+                return;
+            _state.UpdateCredential(accountId, CredentialSnapshot.FromProvider(provider));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[DownloadManager] 凭据回写失败 account={accountId}：{ex.Message}");
+        }
+    }
 
     public static string DownloadRoot
     {
@@ -99,7 +141,8 @@ public sealed class DownloadManager
     public DownloadJob GetJob(string id)
         => _jobs.TryGetValue(id, out var job) ? job : null;
 
-    public async Task<object> ParseShareAsync(string text, string passcode, AccountRecord account)
+    public async Task<object> ParseShareAsync(string text, string passcode, AccountRecord account,
+        bool recursive = true)
     {
         if (string.IsNullOrWhiteSpace(text))
             throw new ArgumentException("请粘贴分享链接或分享文案");
@@ -111,34 +154,76 @@ public sealed class DownloadManager
         if (!string.IsNullOrWhiteSpace(passcode))
             shareRef.Passcode = passcode.Trim();
 
-        using var provider = PanProviderRegistry.Create(shareRef.Kind,
-            account == null ? new PanCredential() : account.ToCredential());
-        if (!provider.IsLoggedIn)
-            throw new InvalidOperationException($"尚未登录 {provider.DisplayName}，请先在「账号管理」中添加登录凭据");
-
-        var entries = await provider.ListShareAsync(shareRef, shareRef.StartFid ?? "0").ConfigureAwait(false);
-        return new
+        var provider = CreateProvider(shareRef.Kind, account, out var unsubscribe);
+        try
         {
-            share = new
+            if (!provider.IsLoggedIn)
+                throw new InvalidOperationException($"尚未登录 {provider.DisplayName}，请先在「账号管理」中添加登录凭据");
+
+            string rootFid = shareRef.StartFid ?? "0";
+            List<object> entries;
+            bool truncated = false;
+            string truncateReason = "";
+            var errors = new List<object>();
+
+            if (recursive)
             {
-                kind = shareRef.Kind.ToString(),
-                kindName = PanUrlParser.DisplayNameOf(shareRef.Kind),
-                shareId = shareRef.ShareId,
-                passcode = shareRef.Passcode,
-                startFid = shareRef.StartFid,
-                rawUrl = shareRef.RawUrl,
-            },
-            entries = entries.Select(e => new
+                var tree = await ShareTreeExpander.ExpandAsync(provider, shareRef, rootFid)
+                    .ConfigureAwait(false);
+                truncated = tree.Truncated;
+                truncateReason = tree.TruncateReason;
+                entries = tree.Entries.Select(t => EntryDto(t.Entry, t.RelativePath, t.Depth)).ToList();
+                errors = tree.Errors.Select(e => (object)new
+                {
+                    relativePath = e.RelativePath,
+                    error = e.Error,
+                }).ToList();
+            }
+            else
             {
-                fid = e.Fid,
-                name = e.Name,
-                size = e.Size,
-                isDir = e.IsDir,
-                token = e.Token,
-                md5 = e.Md5,
-            }).ToList(),
-        };
+                var flat = await provider.ListShareAsync(shareRef, rootFid).ConfigureAwait(false);
+                entries = flat.Select(e => EntryDto(e, e.Name, 0)).ToList();
+            }
+
+            return new
+            {
+                share = new
+                {
+                    kind = shareRef.Kind.ToString(),
+                    kindName = PanUrlParser.DisplayNameOf(shareRef.Kind),
+                    shareId = shareRef.ShareId,
+                    passcode = shareRef.Passcode,
+                    startFid = shareRef.StartFid,
+                    rawUrl = shareRef.RawUrl,
+                },
+                entries,
+                recursive,
+                truncated,
+                truncateReason,
+                errors,
+            };
+        }
+        finally
+        {
+            // 解析过程中发生的续期（__puus 刷新、token 轮换、captcha 更新）回写
+            if (account != null)
+                PersistCredential(account.Id, provider);
+            unsubscribe();
+            provider.Dispose();
+        }
     }
+
+    private static object EntryDto(PanFileEntry e, string relativePath, int depth) => new
+    {
+        fid = e.Fid,
+        name = e.Name,
+        size = e.Size,
+        isDir = e.IsDir,
+        token = e.Token,
+        md5 = e.Md5,
+        relativePath,
+        depth,
+    };
 
     public async Task<List<object>> StartDownloadsAsync(
         PanShareRef shareRef,
@@ -153,9 +238,10 @@ public sealed class DownloadManager
             throw new InvalidOperationException("请先选择一个已登录账号");
 
         string destDir = ResolveDownloadPath(relativeDir);
-        var provider = PanProviderRegistry.Create(shareRef.Kind, account.ToCredential());
+        var provider = CreateProvider(shareRef.Kind, account, out var unsubscribe);
         if (!provider.IsLoggedIn)
         {
+            unsubscribe();
             provider.Dispose();
             throw new InvalidOperationException($"账号 {account.Label} 的登录态不可用，请重新填写凭据");
         }
@@ -167,8 +253,24 @@ public sealed class DownloadManager
         }
         catch
         {
+            // 取链失败前也可能已发生 token 轮换，先回写再释放
+            PersistCredential(account.Id, provider);
+            unsubscribe();
             provider.Dispose();
             throw;
+        }
+        // 取链过程中的续期回写（阿里轮换、夸克 __puus、迅雷 captcha）
+        PersistCredential(account.Id, provider);
+
+        // fid -> 相对路径队列（同 fid 多次出现时按顺序消费）
+        var relByFid = new Dictionary<string, Queue<string>>();
+        foreach (var f in files)
+        {
+            if (string.IsNullOrEmpty(f.Fid) || string.IsNullOrEmpty(f.RelativePath))
+                continue;
+            if (!relByFid.TryGetValue(f.Fid, out var q))
+                relByFid[f.Fid] = q = new Queue<string>();
+            q.Enqueue(f.RelativePath);
         }
 
         var created = new List<object>();
@@ -179,15 +281,35 @@ public sealed class DownloadManager
 
             string id = Guid.NewGuid().ToString("N");
             string safeName = SanitizeFileName(string.IsNullOrEmpty(link.Name) ? id : link.Name);
+
+            // 递归解析的相对路径 -> 保持目录结构落盘（逐段清洗 + 穿越校验）
+            string relPath = null;
+            if (!string.IsNullOrEmpty(link.Fid)
+                && relByFid.TryGetValue(link.Fid, out var relQueue) && relQueue.Count > 0)
+                relPath = relQueue.Dequeue();
+            string subDir = RelativeDirOf(relPath);
+            string jobDestDir = destDir;
+            string jobDestDisplay = relativeDir ?? "";
+            if (!string.IsNullOrEmpty(subDir))
+            {
+                jobDestDir = ResolveDownloadPath(
+                    string.IsNullOrEmpty(relativeDir) ? subDir : relativeDir.TrimEnd('/') + "/" + subDir);
+                jobDestDisplay = string.IsNullOrEmpty(relativeDir)
+                    ? subDir
+                    : relativeDir.TrimEnd('/') + "/" + subDir;
+            }
+            Directory.CreateDirectory(jobDestDir);
+
             var job = new DownloadJob
             {
                 Id = id,
                 Name = safeName,
                 PanKind = shareRef.Kind.ToString(),
-                DestDir = relativeDir ?? "",
+                DestDir = jobDestDisplay,
                 Size = link.Size,
                 Status = "queued",
                 Provider = provider,
+                AccountId = account.Id,
                 Cts = new CancellationTokenSource(),
             };
             if (!string.IsNullOrEmpty(link.StoredId))
@@ -210,7 +332,7 @@ public sealed class DownloadManager
 
             var dl = DownloadBuilder.New()
                 .WithUrl(link.DownloadUrl)
-                .WithDirectory(destDir)
+                .WithDirectory(jobDestDir)
                 .WithFileName(safeName)
                 .WithConfiguration(cfg)
                 .Build();
@@ -253,11 +375,31 @@ public sealed class DownloadManager
         }
 
         if (created.Count == 0)
+        {
+            unsubscribe();
             provider.Dispose();
+        }
+        else
+        {
+            // 多个任务共享同一 provider：最后一个任务结束时才退订+释放，
+            // 否则先完成的任务会把还在用的 provider Dispose 掉
+            int remaining = created.Count;
+            foreach (var job in _jobs.Values.Where(j => j.Provider == provider && j.UnsubscribeCredential == null))
+            {
+                job.UnsubscribeCredential = () =>
+                {
+                    if (Interlocked.Decrement(ref remaining) == 0)
+                    {
+                        unsubscribe();
+                        provider.Dispose();
+                    }
+                };
+            }
+        }
         return created;
     }
 
-    private static async Task RunJobAsync(DownloadJob job, IDownload dl)
+    private async Task RunJobAsync(DownloadJob job, IDownload dl)
     {
         try
         {
@@ -279,8 +421,13 @@ public sealed class DownloadManager
                 try { await job.Provider.CleanupStoredAsync(job.StoredIds).ConfigureAwait(false); }
                 catch { /* 清理失败不影响已下载文件 */ }
             }
+            // 清理转存过程中发生的续期也回写
+            PersistCredential(job.AccountId, job.Provider);
             job.Cts.Dispose();
-            job.Provider.Dispose();
+            if (job.UnsubscribeCredential != null)
+                job.UnsubscribeCredential();
+            else
+                job.Provider.Dispose();
         }
     }
 
@@ -328,5 +475,28 @@ public sealed class DownloadManager
             name = name.Replace(c, '_');
         name = name.Replace("/", "_").Replace("\\", "_").Trim();
         return string.IsNullOrWhiteSpace(name) ? "download" : name;
+    }
+
+    /// <summary>
+    /// 相对路径的目录部分，逐段清洗：非法字符替换、"." / ".." 段丢弃
+    /// （防路径穿越，最终仍经 ResolveDownloadPath 做根目录校验）、
+    /// 保留名与超长段走 PathUtil。无目录返回空串。
+    /// </summary>
+    internal static string RelativeDirOf(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+            return "";
+        string[] segs = relativePath.Replace('\\', '/').Split('/');
+        if (segs.Length <= 1)
+            return "";
+        var clean = new List<string>();
+        for (int i = 0; i < segs.Length - 1; i++)
+        {
+            string seg = segs[i].Trim();
+            if (seg.Length == 0 || seg == "." || seg == "..")
+                continue;
+            clean.Add(PathUtil.SanitizeFileName(seg));
+        }
+        return string.Join("/", clean);
     }
 }

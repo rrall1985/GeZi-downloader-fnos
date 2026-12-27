@@ -15,6 +15,7 @@
     <ProjectReference Include="..\..\src\GeZi.Providers\GeZi.Providers.csproj" />
     <ProjectReference Include="..\..\src\GeZi.DownloadEngine\GeZi.DownloadEngine.csproj" />
     <ProjectReference Include="..\..\src\GeZi.Application\GeZi.Application.csproj" />
+    <ProjectReference Include="..\..\src\GeZi.Web\GeZi.Web.csproj" />
   </ItemGroup>
 
 </Project>

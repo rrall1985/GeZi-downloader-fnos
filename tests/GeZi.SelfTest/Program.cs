@@ -1,4 +1,4 @@
-﻿// GeZi —— 多网盘下载器 (Multi-cloud downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 //
 // This program is free software: you can redistribute it and/or modify
@@ -45,7 +45,7 @@ namespace GeZi.SelfTest
     /// 零 NuGet 自测宿主：纯控制台断言 + 退出码。
     /// 覆盖不依赖网络/UI 的核心逻辑，能在 CI 与本地快速回归。
     /// </summary>
-    internal static class Program
+    internal static partial class Program
     {
         private static int _failed;
         private static string _tmp;
@@ -199,6 +199,10 @@ namespace GeZi.SelfTest
         Run("verify_expected_length", TestVerifyExpectedLength);
         Run("advisor_engine", TestAdvisorEngine);
         Run("update_asset", TestUpdateAsset);
+        Run("credential_merge", TestCredentialMerge);
+        Run("credential_writeback", TestCredentialWriteback);
+        Run("share_tree_expander", TestShareTreeExpander);
+        Run("relative_dir_of", TestRelativeDirOf);
             }
             catch (Exception ex)
             {

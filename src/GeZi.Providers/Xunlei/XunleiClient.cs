@@ -246,6 +246,7 @@ namespace GeZi.Providers.Xunlei
         public void SetCaptchaToken(string token)
         {
             _captchaToken = token ?? "";
+            RaiseCredentialChanged();
         }
 
         public bool HasCaptchaToken
@@ -257,6 +258,29 @@ namespace GeZi.Providers.Xunlei
         public string PanToken
         {
             get { return _panToken ?? ""; }
+        }
+
+        /// <summary>当前 captcha_token（持久化用；调用方负责加密）。</summary>
+        public string CaptchaToken
+        {
+            get { return _captchaToken ?? ""; }
+        }
+
+        /// <summary>当前设备标识（持久化用，必须与签发 token 的设备一致）。</summary>
+        public string DeviceId
+        {
+            get { return _deviceId ?? ""; }
+        }
+
+        /// <summary>
+        /// captcha_token / device_id 被内部刷新后触发，供上层回写持久化。
+        /// pan_token 在本客户端内不可刷新（refresh_token 不在凭据模型里）。
+        /// </summary>
+        public event Action CredentialChanged;
+
+        private void RaiseCredentialChanged()
+        {
+            try { CredentialChanged?.Invoke(); } catch { /* 订阅方落盘失败不能炸掉请求流程 */ }
         }
 
         // ---------------- 分享列目录 ----------------
@@ -1337,6 +1361,7 @@ namespace GeZi.Providers.Xunlei
                         _deviceId = got0.deviceId;
                     if (!string.IsNullOrEmpty(got0.captcha))
                         _captchaToken = got0.captcha;
+                    RaiseCredentialChanged();
                 }
                 catch { /* 预取设备号 / 验证码失败就按空值继续：第一发会以服务端的 device_id 错误失败，进不了换盾流程。 */ }
                 SyncDeviceIdInQuery(query, _deviceId);
@@ -1400,6 +1425,7 @@ namespace GeZi.Providers.Xunlei
             }
 
             _captchaToken = fresh;
+            RaiseCredentialChanged();
             SendOutcome second = await SendOnceAsync(full, method, jsonBody, cancel).ConfigureAwait(false);
             if (!second.NeedsCaptcha)
                 return second.Payload;
@@ -1411,6 +1437,7 @@ namespace GeZi.Providers.Xunlei
             {
                 _deviceId = altDeviceId;
                 SyncDeviceIdInQuery(query, _deviceId);
+                RaiseCredentialChanged();
                 full = BuildUrl(url, query);
                 SendOutcome third = await SendOnceAsync(full, method, jsonBody, cancel).ConfigureAwait(false);
                 if (!third.NeedsCaptcha)

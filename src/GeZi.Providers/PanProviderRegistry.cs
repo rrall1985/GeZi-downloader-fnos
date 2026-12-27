@@ -83,6 +83,56 @@ namespace GeZi.Providers
         /// </summary>
         public string DeviceId { get; set; } = "";
 
+        public PanCredential Clone()
+        {
+            return new PanCredential
+            {
+                QuarkCookie = QuarkCookie ?? "",
+                UcCookie = UcCookie ?? "",
+                RefreshToken = RefreshToken ?? "",
+                AccessToken = AccessToken ?? "",
+                AliyunDeviceId = AliyunDeviceId ?? "",
+                AliyunDevicePrivateKey = AliyunDevicePrivateKey ?? "",
+                PanToken = PanToken ?? "",
+                CaptchaToken = CaptchaToken ?? "",
+                DeviceId = DeviceId ?? "",
+            };
+        }
+
+        /// <summary>
+        /// 把 provider 内部刷新后的凭据合并进来：只接受非空新值，
+        /// 空值绝不覆盖已有凭据（鉴权失败时服务端常下发空 Cookie，
+        /// 收下等于把用户登录态清空）。返回实际变化的字段名（不含值，
+        /// 可安全打日志）。凭据续期回写的核心逻辑，纯函数可离线测。
+        /// </summary>
+        public List<string> MergeNonEmptyFrom(PanCredential other)
+        {
+            var changed = new List<string>();
+            if (other == null)
+                return changed;
+            MergeField(changed, "QuarkCookie", other.QuarkCookie, v => QuarkCookie = v, () => QuarkCookie);
+            MergeField(changed, "UcCookie", other.UcCookie, v => UcCookie = v, () => UcCookie);
+            MergeField(changed, "RefreshToken", other.RefreshToken, v => RefreshToken = v, () => RefreshToken);
+            MergeField(changed, "AccessToken", other.AccessToken, v => AccessToken = v, () => AccessToken);
+            MergeField(changed, "AliyunDeviceId", other.AliyunDeviceId, v => AliyunDeviceId = v, () => AliyunDeviceId);
+            MergeField(changed, "AliyunDevicePrivateKey", other.AliyunDevicePrivateKey, v => AliyunDevicePrivateKey = v, () => AliyunDevicePrivateKey);
+            MergeField(changed, "PanToken", other.PanToken, v => PanToken = v, () => PanToken);
+            MergeField(changed, "CaptchaToken", other.CaptchaToken, v => CaptchaToken = v, () => CaptchaToken);
+            MergeField(changed, "DeviceId", other.DeviceId, v => DeviceId = v, () => DeviceId);
+            return changed;
+        }
+
+        private static void MergeField(List<string> changed, string name, string incoming,
+            Action<string> set, Func<string> get)
+        {
+            if (string.IsNullOrEmpty(incoming))
+                return;
+            if (string.Equals(get() ?? "", incoming, StringComparison.Ordinal))
+                return;
+            set(incoming);
+            changed.Add(name);
+        }
+
         public bool HasAny
         {
             get

@@ -105,6 +105,12 @@ namespace GeZi.Core.Api
         public string Sha1 { get; set; }
         public string Sha256 { get; set; }
 
+        /// <summary>
+        /// 递归解析时相对于分享根目录的路径（含目录层级，"/" 分隔）。
+        /// 单层解析时为空；Web 版据此保持目录结构落盘。
+        /// </summary>
+        public string RelativePath { get; set; }
+
         public PanFileEntry Clone()
         {
             return (PanFileEntry)MemberwiseClone();

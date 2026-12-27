@@ -14,6 +14,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>GeZi.SelfTest</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\GeZi.Core\GeZi.Core.csproj" />
     <ProjectReference Include="..\GeZi.Providers\GeZi.Providers.csproj" />
     <ProjectReference Include="..\GeZi.DownloadEngine\GeZi.DownloadEngine.csproj" />
