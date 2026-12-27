@@ -8,6 +8,10 @@ services:
       TZ: "${TRIM_SYS_TIMEZONE:-Asia/Shanghai}"
       GEZI_STATE_DIR: /data
       GEZI_DOWNLOAD_ROOT: /downloads
+      # 宿主机下载目录（仅用于界面显示 NAS 完整路径，不参与文件访问）
+      GEZI_DOWNLOAD_ROOT_HOST: "${TRIM_DATA_SHARE_PATHS}"
+      # 网关 socket 权限（八进制）；默认 666（网关 www-data 与属主不同组，660 会 502；对齐属组后可改 660）
+      GEZI_GATEWAY_SOCKET_MODE: "${gezi_gateway_socket_mode:-666}"
       GEZI_WEB_PASSWORD: "${gezi_web_password:-}"
       GATEWAY_PREFIX: /app/gezi-downloader
       GATEWAY_SOCKET: /app/target/app.sock

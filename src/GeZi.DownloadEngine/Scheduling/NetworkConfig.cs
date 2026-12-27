@@ -17,7 +17,7 @@ using System.Threading;
 
 namespace GeZi.DownloadEngine
 {
-    /// <summary>.NET Framework 网络参数调优：默认值对下载器很不友好，必须显式调整。</summary>
+    /// <summary>网络参数调优（.NET 10 版：只剩线程池预热，连接上限走 handler 配置）。</summary>
     public static class NetworkConfig
     {
         /// <summary>
@@ -32,30 +32,13 @@ namespace GeZi.DownloadEngine
         {
             try
             {
-                // 全局连接预算。注意这不只是"够不够用"的问题：
-                // .NET Framework 里它同时是 ServicePoint 的 DefaultConnectionLimit，
-                // 任何没显式设置 MaxConnectionsPerServer 的 HttpClient 都会受它约束。
+                // .NET 10：ServicePointManager 已过时且不再影响
+                // HttpClient/SocketsHttpHandler（SYSLIB0014），连接上限由各
+                // handler 的 MaxConnectionsPerServer 与调度器预算控制，
+                // 这里只保留线程池预热。connBudget 参数保留兼容调用方。
                 if (connBudget < 64) connBudget = 64;
                 if (connBudget > 8192) connBudget = 8192;
-                ServicePointManager.DefaultConnectionLimit = connBudget;
-                // 🚨 2026-11-21：DNS 缓存 5 分钟（原来写 0 = 每次新建连接都重新解析）。
-                //
-                // 写 0 的初衷是「夸克 CDN 有多个 IP，每次重新解析能命中不同节点」，
-                // 但代价被严重低估：慢连接看门狗每 10 秒最多重连 4 次，512 并发下
-                // 就是每秒数十次新建连接 —— 每一次都要走一遍 DNS（.NET Framework 的
-                // 解析还是**同步阻塞**的，占线程）。用户报「开下载时路由器都卡」，
-                // 一部分就是这种查询风暴，而不是带宽。
-                //
-                // 5 分钟仍然能让 IP 轮转（缓存到期后重新解析），代价只是「同一条
-                // ServicePoint 在 5 分钟内固定用一个 CDN IP」—— 实际影响可忽略：
-                // 连接池本来就会把同一 host 的连接集中复用，不会因为换 IP 提速。
-                ServicePointManager.DnsRefreshTimeout = 300000;
-                // 省掉 Expect: 100-continue 的一次往返
-                ServicePointManager.Expect100Continue = false;
-                // 关闭 Nagle 算法，降低小请求（API 调用）延迟
-                ServicePointManager.UseNagleAlgorithm = false;
-                // 空闲连接 2 分钟后再回收，利于复用
-                ServicePointManager.MaxServicePointIdleTime = 120000;
+                _ = connBudget;
 
                 // ---- 线程池预热 ----
                 // 这条对高并发下载至关重要。.NET 线程池的"最小工作线程数"默认等于

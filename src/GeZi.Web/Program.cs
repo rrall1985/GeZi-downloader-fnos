@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -72,6 +73,17 @@ WebLog.Instance.Info("startup", "GeZi Web 服务启动");
 
 string gatewayPrefix = (Environment.GetEnvironmentVariable("GATEWAY_PREFIX") ?? "").TrimEnd('/');
 string webPassword = Environment.GetEnvironmentVariable("GEZI_WEB_PASSWORD") ?? "";
+if (string.IsNullOrEmpty(webPassword) && string.IsNullOrWhiteSpace(gatewaySocket))
+{
+    // standalone 独立端口无密码：直连该端口的任何人都能操作，
+    // 日志与界面都要明确警告。网关模式（GATEWAY_SOCKET 已设）时
+    // Kestrel 只监听 Unix socket、不开 TCP，由飞牛网关鉴权，不警告。
+    string warn = "独立端口（standalone）未设置 GEZI_WEB_PASSWORD："
+        + "直连该端口无需鉴权。请在应用设置（安装向导）中设置 Web 访问密码，"
+        + "或改走飞牛统一网关入口（由飞牛校验登录态）。";
+    Console.Error.WriteLine("[GeZi] 警告：" + warn);
+    WebLog.Instance.Warn("security", warn);
+}
 // 内嵌登录会话（服务端内存，过期清理）：扫码 5 分钟、迅雷短信 10 分钟
 var qrSessions = new ExpiringSessionStore<QrLoginSession>();
 var xunleiSmsSessions = new ExpiringSessionStore<XunleiSmsSession>();
@@ -105,12 +117,15 @@ if (!string.IsNullOrWhiteSpace(gatewayPrefix))
     app.UseRouting();
 }
 
-// 独立端口鉴权
+// 独立端口鉴权：只有 Unix socket 连接才信任网关注入的 X-Trim-Userid；
+// standalone TCP 连接忽略该头，设了密码必须 Basic 鉴权（防伪造头绕过）。
+// 残余风险：同机能连上 socket 的进程可冒充网关，靠 socket 权限与目录隔离收口。
 app.Use(async (ctx, next) =>
 {
-    // 网关已校验 NAS 登录态，通过可信 Header 传递用户身份
-    bool fromGateway = ctx.Request.Headers.ContainsKey("X-Trim-Userid");
-    if (!fromGateway && !string.IsNullOrEmpty(webPassword))
+    bool trustedGateway = GatewayAuth.IsTrustedGatewayRequest(
+        !string.IsNullOrEmpty(ctx.Request.Headers["X-Trim-Userid"].ToString()),
+        ctx.Connection.LocalIpAddress);
+    if (!trustedGateway && !string.IsNullOrEmpty(webPassword))
     {
         string auth = ctx.Request.Headers.Authorization.ToString();
         bool ok = false;
@@ -120,8 +135,13 @@ app.Use(async (ctx, next) =>
             {
                 string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(auth.Substring(6)));
                 int sep = decoded.IndexOf(':');
-                if (sep >= 0 && decoded.Substring(sep + 1) == webPassword)
-                    ok = true;
+                if (sep >= 0)
+                {
+                    byte[] given = Encoding.UTF8.GetBytes(decoded.Substring(sep + 1));
+                    byte[] expected = Encoding.UTF8.GetBytes(webPassword);
+                    ok = given.Length == expected.Length
+                        && CryptographicOperations.FixedTimeEquals(given, expected);
+                }
             }
             catch { }
         }
@@ -141,13 +161,20 @@ provider.Mappings[".js"] = "application/javascript; charset=utf-8";
 app.UseDefaultFiles(new DefaultFilesOptions { DefaultFileNames = { "index.html" } });
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = provider });
 
-string Version = "0.0.3";
+string Version = "0.0.4";
 
-app.MapGet("/api/status", (GeZiState state, DownloadManager mgr) => Results.Ok(new
+app.MapGet("/api/status", (HttpContext ctx, GeZiState state, DownloadManager mgr) => Results.Ok(new
 {
     name = "鸽子下载 · 飞牛版",
     version = Version,
-    framework = "GeZi.Core / DownloadEngine / Providers (.NET 8, Linux)",
+    framework = "GeZi.Core / DownloadEngine / Providers (.NET 10, Linux)",
+    // 鉴权状态：界面据此显示 standalone 无密码警告（网关入口不显示）
+    viaGateway = GatewayAuth.IsTrustedGatewayRequest(
+        !string.IsNullOrEmpty(ctx.Request.Headers["X-Trim-Userid"].ToString()),
+        ctx.Connection.LocalIpAddress),
+    webPasswordConfigured = !string.IsNullOrEmpty(webPassword),
+    standaloneNoPasswordWarning = string.IsNullOrEmpty(webPassword)
+        && !GatewayAuth.IsUnixSocketConnection(ctx.Connection.LocalIpAddress),
     opensslAvailable = OpenSslTls.IsAvailable,
     opensslVersion = OpenSslTls.VersionString,
     cpuCount = ConcurrencyBudget.CpuCount(),
@@ -297,6 +324,71 @@ app.MapPost("/api/tasks/clear-finished", (DownloadManager mgr) =>
     Results.Ok(new { ok = true, deleted = mgr.ClearFinished() }));
 app.MapPost("/api/tasks/resume-pending", async (DownloadManager mgr) =>
     Results.Ok(new { ok = true, started = await mgr.ResumePendingAsync() }));
+
+// ── 任务文件在线预览（Range 流式，仅下载根目录内） ──
+app.MapGet("/api/tasks/{id}/preview", (string id, DownloadManager mgr) =>
+{
+    var job = mgr.GetJob(id);
+    if (job == null)
+        return Results.NotFound(new { ok = false, error = "任务不存在" });
+    if (!DownloadManager.IsPreviewableVideo(job.Name))
+        return Results.BadRequest(new { ok = false, error = "该文件不是浏览器可预览的视频格式" });
+    if (!DownloadManager.TryResolveJobPath(job, out string fullPath, out string error))
+        return Results.BadRequest(new { ok = false, error });
+    if (!File.Exists(fullPath))
+        return Results.NotFound(new { ok = false, error = "目标文件已不存在，无法预览" });
+    // enableRangeProcessing: ASP.NET Core 处理 Range/If-Range，回 206 Partial Content
+    var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
+        FileShare.ReadWrite, bufferSize: 128 * 1024, useAsync: true);
+    return Results.File(stream, DownloadManager.PreviewContentType(job.Name),
+        enableRangeProcessing: true);
+});
+
+// ── 检查更新（GitHub Releases，rrall1985/GeZi-downloader-fnos） ──
+app.MapGet("/api/update/check", async (GeZiState state, DownloadManager mgr) =>
+{
+    // 确保设置里的代理已注入 NetworkOptions（检查更新与下载同走显式代理）
+    try { state.GetSettings().ApplyToRuntime(); } catch { }
+    var checker = new GeZi.Services.GitHubReleaseChecker("rrall1985", "GeZi-downloader-fnos",
+        TimeSpan.FromSeconds(10));
+    var (release, error) = await checker.FindLatestWithErrorAsync();
+    if (release == null)
+    {
+        WebLog.Instance.Warn("update", "检查更新失败：" + error);
+        return Results.Ok(new
+        {
+            ok = false,
+            currentVersion = Version,
+            latestVersion = "",
+            hasUpdate = false,
+            releaseUrl = checker.ReleasesPageUrl,
+            error,
+            message = error,
+        });
+    }
+    GeZi.Services.UpdateVersion.TryParse(Version, out var current);
+    bool hasUpdate = current == null || release.Version.CompareTo(current) > 0;
+    string latest = release.Version.ToString();
+    string message = hasUpdate
+        ? $"发现新版本 v{latest}（当前 v{Version}），可前往发行版页面下载 fpk 升级"
+        : $"已是最新版本 v{Version}";
+    WebLog.Instance.Info("update",
+        $"检查更新完成 current={Version} latest={latest} hasUpdate={hasUpdate}");
+    return Results.Ok(new
+    {
+        ok = true,
+        currentVersion = Version,
+        latestVersion = latest,
+        hasUpdate,
+        releaseUrl = release.HtmlUrl,
+        releaseName = release.Title ?? "",
+        publishedAt = release.PublishedAt?.ToString("yyyy-MM-dd") ?? "",
+        assetName = release.AssetName ?? "",
+        assetUrl = release.AssetUrl ?? "",
+        error = "",
+        message,
+    });
+});
 
 // ── 设置页 ──
 app.MapGet("/api/settings", (GeZiState state) => Results.Ok(state.GetSettings().ToDto()));
@@ -777,21 +869,39 @@ app.MapGet("/api/qr/image", async (HttpContext ctx) =>
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 
 // Socket 文件在服务器启动绑定时才创建，必须在启动完成后再设置权限，
-// 否则 chmod 会因文件不存在而静默失败（曾导致 Socket 权限停留在 755）
+// 否则 chmod 会因文件不存在而静默失败（曾导致 Socket 权限停留在 755）。
+// 默认 666：真机网关 nginx www-data 与 socket 属主不同组，660 会 502。
+// 对齐属组（compose group_add + GEZI_GATEWAY_SOCKET_GID）后可设 660 收紧。
+// chmod/chgrp 失败不阻断启动，只记日志。
 app.Lifetime.ApplicationStarted.Register(() =>
 {
     if (string.IsNullOrWhiteSpace(gatewaySocket)) return;
+    if (OperatingSystem.IsWindows()) return;
     try
     {
-        File.SetUnixFileMode(gatewaySocket,
-            UnixFileMode.UserRead | UnixFileMode.UserWrite |
-            UnixFileMode.GroupRead | UnixFileMode.GroupWrite |
-            UnixFileMode.OtherRead | UnixFileMode.OtherWrite);
-        Console.WriteLine($"[GeZi] Socket 权限已设为 666: {gatewaySocket}");
+        string modeText = Environment.GetEnvironmentVariable("GEZI_GATEWAY_SOCKET_MODE");
+        if (!GatewayAuth.TryParseSocketMode(modeText, out var mode))
+        {
+            Console.Error.WriteLine(
+                $"[GeZi] GEZI_GATEWAY_SOCKET_MODE 值不合法（{modeText}），回退 666");
+            WebLog.Instance.Warn("security",
+                "GEZI_GATEWAY_SOCKET_MODE 值不合法，已回退 666");
+        }
+        if (!GatewayAuth.TryChgrpSocket(gatewaySocket,
+                Environment.GetEnvironmentVariable("GEZI_GATEWAY_SOCKET_GID"),
+                out string chgrpError))
+        {
+            Console.Error.WriteLine($"[GeZi] Socket chgrp 失败（不阻断启动）: {chgrpError}");
+            WebLog.Instance.Warn("security", "Socket chgrp 失败：" + chgrpError);
+        }
+        File.SetUnixFileMode(gatewaySocket, mode);
+        string modeOctal = Convert.ToString((int)mode, 8).PadLeft(3, '0');
+        Console.WriteLine($"[GeZi] Socket 权限已设为 {modeOctal}: {gatewaySocket}");
     }
     catch (Exception ex)
     {
-        Console.Error.WriteLine($"[GeZi] 设置 Socket 权限失败: {ex.Message}");
+        Console.Error.WriteLine($"[GeZi] 设置 Socket 权限失败（不阻断启动）: {ex.Message}");
+        WebLog.Instance.Warn("security", "设置 Socket 权限失败：" + ex.Message);
     }
 });
 

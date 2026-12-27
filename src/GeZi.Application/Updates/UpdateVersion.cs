@@ -32,6 +32,9 @@ namespace GeZi.Services
         public int Minor { get; private set; }
         public int Patch { get; private set; }
 
+        /// <summary>预发布后缀（-beta.1 的 beta.1），正式版为空串。</summary>
+        public string PreRelease { get; private set; } = "";
+
         public UpdateVersion(int major, int minor, int patch)
         {
             Major = major;
@@ -57,6 +60,18 @@ namespace GeZi.Services
             if (s[0] == 'v' || s[0] == 'V') s = s.Substring(1);
             if (s.Length == 0) return false;
 
+            // 容错：剥离 +build 元数据，保留 -prerelease 参与比较
+            int plus = s.IndexOf('+');
+            if (plus >= 0) s = s.Substring(0, plus);
+            string preRelease = "";
+            int dash = s.IndexOf('-');
+            if (dash >= 0)
+            {
+                preRelease = s.Substring(dash + 1);
+                s = s.Substring(0, dash);
+                if (s.Length == 0) return false;
+            }
+
             string[] parts = s.Split('.');
             if (parts.Length < 1 || parts.Length > 4) return false;
 
@@ -77,7 +92,7 @@ namespace GeZi.Services
                     return false;
             }
 
-            result = new UpdateVersion(nums[0], nums[1], nums[2]);
+            result = new UpdateVersion(nums[0], nums[1], nums[2]) { PreRelease = preRelease };
             return true;
         }
 
@@ -98,13 +113,20 @@ namespace GeZi.Services
             if (Major != other.Major) return Major > other.Major ? 1 : -1;
             if (Minor != other.Minor) return Minor > other.Minor ? 1 : -1;
             if (Patch != other.Patch) return Patch > other.Patch ? 1 : -1;
+            // 同核心版本：正式版 > 预发布版；同为预发布按字典序
+            bool selfPre = !string.IsNullOrEmpty(PreRelease);
+            bool otherPre = !string.IsNullOrEmpty(other.PreRelease);
+            if (selfPre != otherPre) return selfPre ? -1 : 1;
+            if (selfPre)
+                return string.Compare(PreRelease, other.PreRelease, StringComparison.OrdinalIgnoreCase);
             return 0;
         }
 
         public bool Equals(UpdateVersion other)
         {
             if (other == null) return false;
-            return Major == other.Major && Minor == other.Minor && Patch == other.Patch;
+            return Major == other.Major && Minor == other.Minor && Patch == other.Patch
+                && string.Equals(PreRelease ?? "", other.PreRelease ?? "", StringComparison.OrdinalIgnoreCase);
         }
 
         public override bool Equals(object obj)
@@ -114,12 +136,14 @@ namespace GeZi.Services
 
         public override int GetHashCode()
         {
-            return (Major * 1000003) ^ (Minor * 10007) ^ Patch;
+            return ((Major * 1000003) ^ (Minor * 10007) ^ Patch)
+                ^ StringComparer.OrdinalIgnoreCase.GetHashCode(PreRelease ?? "");
         }
 
         public override string ToString()
         {
-            return string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}", Major, Minor, Patch);
+            string core = string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}", Major, Minor, Patch);
+            return string.IsNullOrEmpty(PreRelease) ? core : core + "-" + PreRelease;
         }
     }
 }

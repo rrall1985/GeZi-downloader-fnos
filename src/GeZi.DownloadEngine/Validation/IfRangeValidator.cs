@@ -228,7 +228,10 @@ public sealed class IfRangeValidator : IContentValidator
     /// <summary>
     /// 创建哈希实例。
     /// <para>
-    /// 🚨 2026-11-14：**必须用 CryptoServiceProvider 系列，不能用 <c>SHA256.Create()</c>**。
+    /// .NET 10 上 <c>SHA256.Create()</c> 返回平台加速实现（OpenSSL/CNG，
+    /// 支持 SHA-NI），旧的 CryptoServiceProvider 派生类型已过时（SYSLIB0021）；
+    /// .NET Framework 时代「Create 返回纯托管慢实现」的顾虑在 Linux 版不存在。
+    /// 算法结果逐位一致，不改变任何校验判定。
     /// </para>
     /// <para>
     /// <c>SHA256.Create()</c> 在 .NET Framework 上返回的是 <c>SHA256Managed</c> —— 纯托管实现，
@@ -246,11 +249,11 @@ public sealed class IfRangeValidator : IContentValidator
         switch (algorithm)
         {
             case "SHA-256":
-                return new SHA256CryptoServiceProvider();
+                return SHA256.Create();
             case "SHA-1":
-                return new SHA1CryptoServiceProvider();
+                return SHA1.Create();
             default:
-                return new MD5CryptoServiceProvider();
+                return MD5.Create();
         }
     }
 

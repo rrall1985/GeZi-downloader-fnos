@@ -12,6 +12,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using GeZi.Core.Support;
 
+// SYSLIB0014：HttpWebRequest 已过时，但它是引擎既有取流路径
+// （ServicePoint 连接上限、逐请求头控制与原版行为一致）；.NET 10 上
+// 它是 HttpClient 之上的兼容层，功能不受影响。整体迁移到
+// HttpClient 需单独批次做下载回归，本批次只做局部抑制并说明。
+#pragma warning disable SYSLIB0014
+
 namespace GeZi.DownloadEngine.Transport
 {
     /// <summary>

@@ -59,26 +59,44 @@ public sealed class DownloadJob
     internal Action UnsubscribeCredential;
     internal List<string> StoredIds = new();
 
-    public object ToDto() => new
+    public object ToDto()
     {
-        id = Id,
-        name = Name,
-        panKind = PanKind,
-        destDir = DestDir,
-        size = Size,
-        downloaded = Downloaded,
-        speed = Speed,
-        percent = Percent,
-        activeChunks = ActiveChunks,
-        status = Status,
-        phase = Phase,
-        error = Error,
-        createdAt = CreatedAt,
-        finishedAt = FinishedAt,
-        relativePath = RelativePath,
-        sourceKind = SourceKind,
-        resumable = Status is "pending" or "paused" or "error",
-    };
+        // NAS 完整路径（宿主机视角，GEZI_DOWNLOAD_ROOT_HOST 注入）+ 预览可用性，
+        // 供任务行「路径 / 预览」按钮；路径解析失败时给空串，不拖垮列表接口。
+        string fullPath = "";
+        string dirPath = "";
+        bool fileExists = false;
+        if (DownloadManager.TryResolveJobPath(this, out string containerPath, out _))
+        {
+            fileExists = File.Exists(containerPath);
+            fullPath = DownloadManager.ToDisplayPath(containerPath);
+            dirPath = DownloadManager.ToDisplayPath(Path.GetDirectoryName(containerPath));
+        }
+        return new
+        {
+            id = Id,
+            name = Name,
+            panKind = PanKind,
+            destDir = DestDir,
+            size = Size,
+            downloaded = Downloaded,
+            speed = Speed,
+            percent = Percent,
+            activeChunks = ActiveChunks,
+            status = Status,
+            phase = Phase,
+            error = Error,
+            createdAt = CreatedAt,
+            finishedAt = FinishedAt,
+            relativePath = RelativePath,
+            sourceKind = SourceKind,
+            resumable = Status is "pending" or "paused" or "error",
+            fullPath,
+            dirPath,
+            fileExists,
+            previewable = DownloadManager.IsPreviewableVideo(Name),
+        };
+    }
 }
 
 public sealed partial class DownloadManager
@@ -318,6 +336,107 @@ public sealed partial class DownloadManager
             throw new UnauthorizedAccessException("禁止访问下载目录之外的路径");
         return full;
     }
+
+    /// <summary>
+    /// 宿主机视角的下载根（compose 用 TRIM_DATA_SHARE_PATHS 注入
+    /// GEZI_DOWNLOAD_ROOT_HOST），仅用于界面显示 NAS 完整路径；
+    /// 未注入时回退容器内路径。多共享路径以 ':' 分隔时取第一段。
+    /// </summary>
+    public static string DownloadRootDisplay
+    {
+        get
+        {
+            string host = Environment.GetEnvironmentVariable("GEZI_DOWNLOAD_ROOT_HOST");
+            if (!string.IsNullOrWhiteSpace(host))
+            {
+                string first = host.Split(':')[0].Trim();
+                if (first.Length > 0)
+                    return first.TrimEnd('/');
+            }
+            return DownloadRoot;
+        }
+    }
+
+    /// <summary>容器内绝对路径 -> 显示路径（换宿主机根前缀）。</summary>
+    internal static string ToDisplayPath(string containerPath)
+    {
+        if (string.IsNullOrEmpty(containerPath)) return "";
+        string root = DownloadRoot;
+        string displayRoot = DownloadRootDisplay;
+        if (containerPath == root) return displayRoot;
+        if (containerPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            return displayRoot + containerPath.Substring(root.Length);
+        return containerPath;
+    }
+
+    /// <summary>
+    /// 解析任务文件在容器内的绝对路径，带穿越防护：
+    /// DestDir 必须落在下载根内、Name 必须是纯文件名、
+    /// 最终路径（含符号链接目标）不得逃出下载根。
+    /// </summary>
+    internal static bool TryResolveJobPath(DownloadJob job, out string fullPath, out string error)
+    {
+        fullPath = "";
+        error = "";
+        if (job == null) { error = "任务不存在"; return false; }
+        string name = job.Name ?? "";
+        if (name.Length == 0 || name != Path.GetFileName(name)
+            || name.Contains('/') || name.Contains('\\')
+            || name == "." || name == "..")
+        {
+            error = "任务文件名不合法";
+            return false;
+        }
+        string dir;
+        try { dir = ResolveDownloadPath(job.DestDir); }
+        catch (Exception ex) { error = ex.Message; return false; }
+        string root = DownloadRoot;
+        string full = Path.GetFullPath(Path.Combine(dir, name));
+        if (full != root && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            error = "禁止访问下载目录之外的路径";
+            return false;
+        }
+        // 符号链接逃逸：链接目标也必须在下载根内
+        try
+        {
+            var info = new FileInfo(full);
+            if (info.LinkTarget != null)
+            {
+                var target = info.ResolveLinkTarget(returnFinalTarget: true);
+                string targetPath = target?.FullName ?? "";
+                if (targetPath.Length == 0
+                    || (targetPath != root
+                        && !targetPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+                {
+                    error = "禁止访问下载目录之外的路径";
+                    return false;
+                }
+                full = targetPath;
+            }
+        }
+        catch (Exception ex) { error = "目标路径不可用：" + ex.Message; return false; }
+        fullPath = full;
+        return true;
+    }
+
+    /// <summary>浏览器可直接播放的视频扩展名（mkv 视浏览器解码能力，可能需下载）。</summary>
+    internal static bool IsPreviewableVideo(string name)
+    {
+        string ext = Path.GetExtension(name ?? "").ToLowerInvariant();
+        return ext is ".mp4" or ".m4v" or ".webm" or ".mov" or ".mkv" or ".ogv";
+    }
+
+    internal static string PreviewContentType(string name)
+        => Path.GetExtension(name ?? "").ToLowerInvariant() switch
+        {
+            ".mp4" or ".m4v" => "video/mp4",
+            ".webm" => "video/webm",
+            ".mov" => "video/quicktime",
+            ".mkv" => "video/x-matroska",
+            ".ogv" => "video/ogg",
+            _ => "application/octet-stream",
+        };
 
     public List<object> ListJobs()
     {

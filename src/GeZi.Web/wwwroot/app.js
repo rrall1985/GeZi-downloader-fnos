@@ -120,7 +120,8 @@ if (DEMO) {
   ];
   const mockTasks = [
     { id: 't1', name: '4K纪录片合集.part01.rar', status: 'downloading', size: 5368709120, downloaded: 3221225472, speed: 18874368, percent: 60, phase: '32 连接 · 已用 4 分 12 秒' },
-    { id: 't2', name: '演唱会现场.flac', status: 'completed', size: 891289600, downloaded: 891289600, speed: 0, percent: 100 },
+    { id: 't2', name: '演唱会现场.flac', status: 'completed', size: 891289600, downloaded: 891289600, speed: 0, percent: 100, fullPath: '/vol1/downloads/演唱会现场.flac', dirPath: '/vol1/downloads', fileExists: true, previewable: false },
+    { id: 't4', name: '纪录片.mp4', status: 'completed', size: 1073741824, downloaded: 1073741824, speed: 0, percent: 100, fullPath: '/vol1/downloads/纪录片.mp4', dirPath: '/vol1/downloads', fileExists: true, previewable: true },
     { id: 't3', name: '设计素材包.zip', status: 'paused', size: 2147483648, downloaded: 644245094, speed: 0, percent: 30, phase: '已暂停 · 可继续' },
   ];
   const mockFiles = (prefix) => [
@@ -198,7 +199,7 @@ if (DEMO) {
   mockLogs = [
     mockLog('Information', 'Startup', 'GeZi Web 服务已启动，监听网关 socket'),
     mockLog('Information', 'Accounts', '已加载 2 个网盘账号（夸克 / 阿里云盘）'),
-    mockLog('Debug', 'Tls', 'OpenSSL 3.5.7 可用，TLS 指纹校验通过'),
+    mockLog('Debug', 'Tls', 'OpenSSL 3.5.5 可用，TLS 指纹校验通过'),
     mockLog('Information', 'Share', '分享解析成功：夸克网盘，共 5 个文件'),
     mockLog('Warning', 'Download', '直链被服务端限流，退避 30 秒后自动重试'),
     mockLog('Information', 'Download', '任务完成：演唱会现场.flac（850 MB）'),
@@ -208,7 +209,8 @@ if (DEMO) {
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '0.0.3', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.7',
+      version: '0.0.4', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
+      viaGateway: true, webPasswordConfigured: false, standaloneNoPasswordWarning: false,
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
         { name: '夸克网盘', capabilities: ['免转存', '扫码登录'] },
@@ -216,6 +218,11 @@ if (DEMO) {
         { name: '阿里云盘', capabilities: [] },
         { name: '迅雷云盘', capabilities: [] },
       ],
+    };
+    if (path === 'update/check') return {
+      ok: true, currentVersion: '0.0.4', latestVersion: '0.0.4', hasUpdate: false,
+      releaseUrl: 'https://github.com/rrall1985/GeZi-downloader-fnos/releases',
+      message: '已是最新版本 v0.0.4（演示模式）',
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
@@ -371,6 +378,15 @@ async function loadStatus() {
     renderPanMatrix(s.pans);
     $$('.about-version').forEach(el =>
       el.textContent = 'v' + (s.version || '?'));
+    const banner = $('securityBanner');
+    if (s.standaloneNoPasswordWarning) {
+      banner.textContent = '⚠ 当前为独立端口访问且未设置 Web 访问密码，'
+        + '能直连此端口的人无需鉴权即可操作。请在飞牛应用设置中设置密码，'
+        + '或改从飞牛桌面入口打开（由统一网关校验登录态）。';
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+    }
   } catch (e) {
     $('statusBadge').textContent = '服务连接异常';
   }
@@ -727,7 +743,11 @@ function renderTasks(all) {
   }
   box.innerHTML = tasks.map(t => {
     const cls = t.status === 'completed' ? 'done' : t.status === 'error' ? 'err' : '';
-    const actions = t.status === 'downloading' || t.status === 'queued'
+    const fileActions = (t.fullPath
+      ? `<button class="btn ghost" data-file-act="path" data-id="${t.id}">路径</button>` : '')
+      + (t.status === 'completed' && t.previewable && t.fileExists
+      ? `<button class="btn ghost" data-file-act="preview" data-id="${t.id}">预览</button>` : '');
+    const actions = fileActions + (t.status === 'downloading' || t.status === 'queued'
       ? `<button class="btn ghost" data-act="pause" data-id="${t.id}">暂停</button>
          <button class="btn danger" data-act="cancel" data-id="${t.id}">取消</button>`
       : t.status === 'paused' || t.status === 'pending'
@@ -737,7 +757,7 @@ function renderTasks(all) {
       : t.status === 'error'
       ? `<button class="btn ghost" data-act="resume" data-id="${t.id}">重试</button>
          <button class="btn danger" data-act="delete" data-id="${t.id}">删除</button>`
-      : `<button class="btn danger" data-act="delete" data-id="${t.id}">删除</button>`;
+      : `<button class="btn danger" data-act="delete" data-id="${t.id}">删除</button>`);
     return `<div class="task-item">
       <div class="task-row">
         <span class="tname" title="${esc(t.name)}">${esc(t.name)}</span>
@@ -751,8 +771,16 @@ function renderTasks(all) {
       </div>
       ${t.error ? `<div class="task-hint err">${esc(t.error)}</div>` : ''}
       ${t.phase ? `<div class="task-hint">${esc(t.phase)}</div>` : ''}
+      ${t.status === 'completed' && t.fullPath
+        ? `<div class="task-path" title="NAS 完整路径">${esc(t.fullPath)}</div>` : ''}
     </div>`;
   }).join('');
+  box.querySelectorAll('button[data-file-act]').forEach(b => b.onclick = () => {
+    const task = lastTasks.find(x => x.id === b.dataset.id);
+    if (!task) return;
+    if (b.dataset.fileAct === 'path') openPathModal(task);
+    else if (b.dataset.fileAct === 'preview') openPreview(task);
+  });
   box.querySelectorAll('button[data-act]').forEach(b => b.onclick = async () => {
     try {
       if (b.dataset.act === 'delete') {
@@ -766,6 +794,76 @@ function renderTasks(all) {
   });
 }
 $('refreshTasksBtn').onclick = loadTasks;
+
+/* ── 任务文件：路径复制与视频预览 ── */
+let pathModalTask = null;
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    island(label + '已复制', 'success');
+  } catch {
+    // 非安全上下文（http 直连）剪贴板 API 不可用时走 execCommand 兜底
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); island(label + '已复制', 'success'); }
+    catch { island('复制失败，请长按/选中路径手动复制', 'error'); }
+    ta.remove();
+  }
+}
+function openPathModal(task) {
+  pathModalTask = task;
+  $('pathFull').textContent = task.fullPath || '';
+  $('pathDir').textContent = task.dirPath || '';
+  $('pathModal').classList.remove('hidden');
+}
+$('closePathBtn').onclick = () => $('pathModal').classList.add('hidden');
+$('copyPathBtn').onclick = () => pathModalTask && copyText(pathModalTask.fullPath || '', '完整路径');
+$('copyDirBtn').onclick = () => pathModalTask && copyText(pathModalTask.dirPath || '', '所在目录');
+function openPreview(task) {
+  $('previewTitle').textContent = task.name || '预览';
+  const video = $('previewVideo');
+  // 相对路径走网关前缀；后端 Range 流式，支持拖动进度
+  video.src = 'api/tasks/' + encodeURIComponent(task.id) + '/preview';
+  $('previewModal').classList.remove('hidden');
+  video.play().catch(() => { /* 自动播放被拦时等用户点播放 */ });
+}
+function closePreview() {
+  const video = $('previewVideo');
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  $('previewModal').classList.add('hidden');
+}
+$('closePreviewBtn').onclick = closePreview;
+
+/* ── 检查更新（关于页） ── */
+$('checkUpdateBtn').onclick = async () => {
+  const btn = $('checkUpdateBtn');
+  const result = $('updateResult');
+  btn.disabled = true;
+  result.textContent = '正在检查…';
+  try {
+    const r = await api('update/check');
+    if (!r.ok) {
+      result.innerHTML = esc(r.message || r.error || '检查更新失败')
+        + (r.releaseUrl
+          ? ` <a href="${esc(r.releaseUrl)}" target="_blank" rel="noopener">手动查看发行版</a>` : '');
+      return;
+    }
+    result.innerHTML = esc(r.message || '')
+      + (r.hasUpdate && r.releaseUrl
+        ? ` <a href="${esc(r.releaseUrl)}" target="_blank" rel="noopener">前往下载 v${esc(r.latestVersion)}</a>`
+        : '');
+    if (r.hasUpdate) island('发现新版本 v' + r.latestVersion, 'success');
+  } catch (e) {
+    result.textContent = '检查更新失败：' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 $('pendingBtn').onclick = () => $('resumePendingBtn').click();
 
 /* ── 扫码登录（夸克 / UC / 阿里云盘共用弹窗，文案按网盘切换） ── */

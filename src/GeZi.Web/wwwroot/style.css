@@ -648,3 +648,24 @@ a.btn { text-decoration: none; }
   .drive-toolbar select { flex: 1; min-width: 0; }
   .log-time { display: none; }
 }
+
+/* ── 安全警告 / 检查更新 / 任务路径与预览（0.0.4） ── */
+.security-banner {
+  background: var(--warning-light); color: var(--warning);
+  border: 1px solid var(--warning); border-radius: 12px;
+  padding: 10px 14px; font-size: 13px; margin-bottom: 16px;
+}
+.update-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.update-result { font-size: 13px; color: var(--text-secondary); }
+.update-result a { color: var(--primary); }
+.task-path {
+  font-size: 12px; color: var(--text-tertiary); margin-top: 6px;
+  word-break: break-all; user-select: text;
+}
+.preview-video { width: 100%; max-height: 70vh; background: #000; border-radius: 8px; }
+.path-label { font-size: 12px; color: var(--text-tertiary); margin: 10px 0 4px; }
+.path-value {
+  font-size: 13px; word-break: break-all; user-select: text;
+  background: var(--surface-muted, var(--app-bg)); border-radius: 8px; padding: 8px 10px;
+}
+.path-actions { gap: 8px; }

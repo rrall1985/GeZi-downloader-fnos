@@ -213,6 +213,12 @@ namespace GeZi.SelfTest
         Run("own_drive_list_filter", TestOwnDriveListFilter);
         Run("link_fetch_fallback", TestLinkFetchFallback);
         Run("own_job_persistence", TestOwnJobPersistence);
+        Run("disk_media_windows_paths", TestDiskMediaWindowsPaths);
+        Run("qr_decoder_stb", TestQrDecoderStb);
+        Run("gateway_auth", TestGatewayAuth);
+        Run("update_check_parse", TestUpdateCheckParse);
+        Run("preview_path_guard", TestPreviewPathGuard);
+        Run("diagnostics_redaction", TestDiagnosticsRedaction);
             }
             catch (Exception ex)
             {

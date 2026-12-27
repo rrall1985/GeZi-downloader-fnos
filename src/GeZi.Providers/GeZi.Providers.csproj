@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <AssemblyName>GeZi.Providers</AssemblyName>
@@ -26,9 +26,11 @@
   <ItemGroup>
     <!-- 阿里云盘 secp256k1 ECDSA 签名（Linux 上 .NET 不内置 secp256k1 的 ECDsaCng） -->
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.1" />
-    <!-- 二维码解码：ZXing.Net + 纯托管 ImageSharp 位图（无 System.Drawing / libgdiplus 依赖） -->
+    <!-- 二维码解码：ZXing.Net + 纯托管 StbImageSharp 位图（无 System.Drawing / libgdiplus 依赖）。
+         原 SixLabors.ImageSharp 3.1.12 有 NU1902/NU1903 已知漏洞，修复线 3.2+/4.x
+         直接引用需构建期许可证密钥，故改用 Unlicense 的 StbImageSharp（stb_image 纯托管移植）。 -->
     <PackageReference Include="ZXing.Net" Version="0.16.11" />
-    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+    <PackageReference Include="StbImageSharp" Version="2.30.16" />
   </ItemGroup>
 
 </Project>

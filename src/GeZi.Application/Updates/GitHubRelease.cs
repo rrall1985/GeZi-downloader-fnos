@@ -52,6 +52,9 @@ namespace GeZi.Services
         /// </summary>
         public string AssetUrl { get; set; }
 
+        /// <summary>选中的安装包文件名（fnOS 版优先 .fpk），取不到为空串。</summary>
+        public string AssetName { get; set; }
+
         /// <summary>发布时间（UTC）；取不到为 null。</summary>
         public DateTime? PublishedAt { get; set; }
 

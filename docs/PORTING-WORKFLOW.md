@@ -1,7 +1,7 @@
 # GeZi（鸽子下载）Windows → fnOS 飞牛套件移植工作流
 
 > 对象：上游 `huaotem-bot/GeZi-downloader` v2.4.5（.NET Framework 4.8 + WPF，Windows 专用）
-> → 本仓库 fnOS 版（版本体系 **0.0.x 递增**，与上游 2.4.x 独立；最新发行版 v0.0.2，本批内嵌登录为 **0.0.3**，`fpk/manifest`、`src/GeZi.Web/Program.cs` 的 `Version`、关于页三处对齐）。
+> → 本仓库 fnOS 版（版本体系 **0.0.x 递增**，与上游 2.4.x 独立；最新发行版 v0.0.2，内嵌登录为 0.0.3，本批工程加固为 **0.0.4**，`fpk/manifest`、`src/GeZi.Web/Program.cs` 的 `Version`、关于页三处对齐）。
 > 口径：夸克 / UC / 阿里云盘 / 迅雷云盘四家全部保留、功能尽量全部保留（形态可换为 Web/NAS 等价实现），个人自用、不上架应用中心。
 > 本文是**可执行的工作流**：每阶段给目标、产出、验收；踩坑一节全部来自本次真实移植；检查清单可直接复用到下一个 Windows 工具的 fnOS 移植。
 > 配套评估：`~/workspace/your_files/GeZi-飞牛套件完整移植评估.md`（仓库外）；上游源码快照在 `~/workspace/research/GeZi-downloader/`。
@@ -106,7 +106,7 @@ lib/net48/                 # 固化 DLL；唯一 NuGet 依赖 Microsoft.Web.WebV
 
 为什么 Windows 上不行、Linux 上行：过滤针对的是 ClientHello 的 `supported_groups` 等指纹特征；Windows SChannel 的指纹被夸克 ALB 拒绝（需 OpenSSL 3.5+ 的 X25519MLKEM768 后量子混合组才放行，见 `Dockerfile` 头注释），而 Linux .NET 走系统 OpenSSL 的指纹恰好不在黑名单里。**这类结论只能真机实测，不能从文档推导**——换一台机器、换一个 OpenSSL 版本都可能翻转，所以 spike 必须在目标机型上做，且结论要写明环境版本。
 
-### 3.3 遗留取舍：Docker 现仍编译 OpenSSL 3.5.7
+### 3.3 遗留取舍：Docker 自编译 OpenSSL 3.5.7（0.0.4 已移除）
 
 `Dockerfile` 目前仍是多阶段构建：第一阶段 `debian:bookworm-slim` 里从源码编译 OpenSSL **3.5.7**（`--prefix=/opt/openssl`），运行时镜像把 `libssl.so.3*`/`libcrypto.so.3*` 拷入并写 `/etc/ld.so.conf.d/openssl.conf` + `LD_LIBRARY_PATH=/opt/openssl/lib`，.NET 进程实际加载的是这份 3.5.7 而非系统 3.0。
 
@@ -116,6 +116,8 @@ lib/net48/                 # 固化 DLL；唯一 NuGet 依赖 Microsoft.Web.WebV
 | 移除，纯系统 OpenSSL | 镜像更小、构建更快、少维护一份原生库；与 spike 结论一致 | 需先确认 `OpenSslTls` 通道在无自带库时能干净降级（`/api/status` 已暴露 `opensslAvailable`/`opensslVersion`，可观测）；夸克扫码换态要改走纯 HttpClient 路径并真机回归 |
 
 **建议**：保留现状直到内嵌登录批次落地并真机回归一轮，再单独一个批次做「移除自编译 OpenSSL」的 A/B：同一真机、同一账号，扫码换态 + UC 接口探测 + 大文件下载各跑一遍，全部通过才合入。不要在功能批次里顺手删——指纹问题一旦复发，定位成本远高于省下的构建时间。
+
+**0.0.4 落地**：全项目升 net10.0，Dockerfile 改 `sdk:10.0-resolute` / `aspnet:10.0-resolute`（Ubuntu 26.04 LTS，含 arm64）。resolute 自带 libssl3t64 = OpenSSL **3.5.5**，与自编译 3.5.7 同属 3.5 线、supported_groups 含 X25519MLKEM768；加上阶段 0 已用 .NET 10 + 系统 OpenSSL 3.0.20 原生换态成功，故删除 OpenSSL 编译阶段与 `LD_LIBRARY_PATH`/ldconfig 替换。`OpenSslTls` P/Invoke 桥保留，改加载系统 `libssl.so.3`（UC API/CDN 仍走桥）。resolute 镜像首次 CI 拉取/双架构构建仍需发版时验证。
 
 ### 3.4 spike 的通用做法（可复用）
 
@@ -222,12 +224,12 @@ fpk/
 
 飞牛统一网关把 `/app/gezi-downloader/*` 转发到应用的 Unix Socket。服务端在 `src/GeZi.Web/Program.cs` 中：读 `GATEWAY_SOCKET` 环境变量 → Kestrel `ListenUnixSocket`（先删残留 Socket 文件、建目录）；同时仍监听 `ASPNETCORE_URLS`（默认 `http://+:8080`，容器内独立端口模式 + Basic 鉴权兜底）。两个必须记住的细节：
 
-- **Socket 权限要在 `ApplicationStarted` 后再 chmod 666**：Socket 文件在服务器绑定时才创建，启动前 chmod 会因文件不存在静默失败，曾导致权限停留在 755、网关连不上。
-- **网关已校验 NAS 登录态**，通过 `X-Trim-Userid` 头传递身份；带此头的请求免独立密码，无此头且设了 `GEZI_WEB_PASSWORD` 时走 Basic 鉴权。自用单用户可接受；多用户隔离（按用户分账号/任务/设置）是上架前必做项，事后补极痛，设计时至少预留 owner 字段。
+- **Socket 权限要在 `ApplicationStarted` 后再 chmod**：Socket 文件在服务器绑定时才创建，启动前 chmod 会因文件不存在静默失败，曾导致权限停留在 755、网关连不上。默认 **666**：真机实测网关为 nginx `www-data`（gid 712）、socket 属主为应用包用户且不同组，660 会使网关连不上（502），故不默认收紧。`GEZI_GATEWAY_SOCKET_MODE` 可覆盖；对齐属组（compose `group_add` 网关 gid + `GEZI_GATEWAY_SOCKET_GID` 指定组尝试 chgrp，失败只记日志）后可设 660。
+- **网关已校验 NAS 登录态**，通过 `X-Trim-Userid` 头传递身份。0.0.4 起信任边界收紧：**只有 Unix socket 连接才信任该头**；standalone TCP 连接忽略该头，设了 `GEZI_WEB_PASSWORD` 必须 Basic 鉴权，未设时启动日志 + 界面横幅明确警告。安装/配置向导（`fpk/wizard/install`、`fpk/wizard/config`，字段 `gezi_web_password`）可设该密码，经 compose 注入 `GEZI_WEB_PASSWORD`；网关模式不加密码。残余风险：同机能连上 socket 的进程/容器可冒充网关注入该头，靠 socket 权限（对齐属组后可 660）与目录不共享收口。自用单用户可接受；多用户隔离是上架前必做项。
 
 ### 6.4 Dockerfile
 
-三阶段：① `debian:bookworm-slim` 编译 OpenSSL 3.5.7（取舍见 §3.3）；② `dotnet/sdk:8.0-bookworm-slim` 里 `dotnet publish src/GeZi.Web/GeZi.Web.csproj -c Release -o /app/publish --nologo /p:UseAppHost=false`，并把 `assets/logo-512.png.b64` 解码为 `wwwroot/logo.png`；③ `dotnet/aspnet:8.0-bookworm-slim` 运行时，`TZ=Asia/Shanghai`、`GEZI_STATE_DIR=/data`、`GEZI_DOWNLOAD_ROOT=/downloads`，入口 `dotnet GeZi.Web.dll`。
+两阶段（0.0.4 起）：① `dotnet/sdk:10.0-resolute` 里 `dotnet publish src/GeZi.Web/GeZi.Web.csproj -c Release -o /app/publish --nologo /p:UseAppHost=false`，并把 `assets/logo-512.png.b64` 解码为 `wwwroot/logo.png`；② `dotnet/aspnet:10.0-resolute` 运行时（自带 OpenSSL 3.5.5，取舍见 §3.3），`TZ=Asia/Shanghai`、`GEZI_STATE_DIR=/data`、`GEZI_DOWNLOAD_ROOT=/downloads`，入口 `dotnet GeZi.Web.dll`。二维码解码的 ImageSharp 3.1.12（NU1902/NU1903 漏洞，修复线需许可证密钥）已换 StbImageSharp。
 
 ### 6.5 CI 与发版（`.github/workflows/build.yml`）
 
@@ -240,7 +242,7 @@ fpk/
 
 - 全新安装：飞牛桌面出现「鸽子下载」图标（新图标）、点击打开 UI、`/api/status` 正常。
 - 升级安装：账号、设置、任务历史、下载目录文件全部保留；图标被 callback 物化为新版。
-- 容器重启后 Socket 重建、权限 666、网关可达；`fpk/cmd/main status` 与容器状态一致。
+- 容器重启后 Socket 重建、权限 666（或覆盖值）、网关可达；`fpk/cmd/main status` 与容器状态一致。
 
 ---
 
@@ -420,7 +422,7 @@ fpk/
 
 | 坑 | 解法落点 |
 |---|---|
-| Socket chmod 太早静默失败、权限停留 755 | `Program.cs` 在 `ApplicationStarted` 后设 666 |
+| Socket chmod 太早静默失败、权限停留 755 | `Program.cs` 在 `ApplicationStarted` 后设权限（默认 666，可覆盖；660 需先对齐网关属组） |
 | GHCR 镜像名含大写被拒 | build.yml 里 `tr '[:upper:]' '[:lower:]'` |
 | compose 镜像版本与 manifest 不一致 | CI 发版时 `sed` 同步两处（§6.5） |
 | 阿里直链 Referer 写错域 → 403 签名错误 | 下载 Referer 必须 `https://www.alipan.com/`（`AliyunConstants.DownloadReferer`，签名含 Referer） |
@@ -545,7 +547,8 @@ fnOS 版不跟随上游版本号，采用 **0.0.x 递增**：每批功能升一�
 | 0.0.1 前后（内部 2.4.6） | 网关入口修复（无斜杠 301、PathBase+UseRouting、Socket chmod 时机、gateway-only）；凭据续期回写 + 文件夹递归解析，自测 1092 | ✅ |
 | 0.0.2 前后（内部 2.4.7） | 任务持久化与重启续传、设置页、赛博朋克鸽子图标（base64 物化 + install/upgrade callback）；UI 按原版 XAML 改版（#EBEEF5/#4F6BED、220px 侧栏、五导航），自测 1111 | ✅ |
 | v0.0.2（内部 2.4.8） | 我的网盘浏览/下载、直链获取与导出、批量导入（拆分+解析）、日志页与诊断包，自测 1160 | ✅ 最新发行版 |
-| 0.0.3 | 内嵌登录批次：UC 扫码、阿里扫码、迅雷短信/密码登录（路线见 §7.3）；manifest/status/关于页统一 0.0.3 | 🚧 进行中，未发版；以代码现状为准 |
+| 0.0.3 | 内嵌登录批次：UC 扫码、阿里扫码、迅雷短信/密码登录（路线见 §7.3）；manifest/status/关于页统一 0.0.3 | ✅ 已落地 |
+| 0.0.4 | 工程加固：net10.0 + resolute 镜像（系统 OpenSSL 3.5.5，删自编译）、ImageSharp→StbImageSharp、DiskMedia Windows 路径修复、安装向导 Web 密码 + 网关信任边界 + socket 权限可配、检查更新（GitHub Releases）、任务路径复制 + 视频 Range 预览；SelfTest 1237 全绿 | 🟡 本地提交未发版；登录扫码与 resolute 镜像 CI 拉取待复验 |
 
 注：版本号三处同步（`fpk/manifest`、`src/GeZi.Web/Program.cs` 的 `Version`、CI 同步后的 compose 镜像标签）；仓库内 compose 标签滞后于 manifest 是 CI 同步机制的常态（§6.5），不要手动改 compose 冒充发版。
 

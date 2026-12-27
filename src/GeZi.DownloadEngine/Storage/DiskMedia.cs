@@ -42,6 +42,13 @@ public static class DiskMedia
         if (Forced.HasValue) return Forced.Value;
         if (string.IsNullOrEmpty(path)) return DiskMediaKind.Unknown;
 
+        // 非 Windows 上，Windows 风格路径（UNC \\server\share、//server/share、
+        // 盘符 C:\... / C:/...）不是本机路径：Path.GetFullPath 会把它们当相对
+        // 路径解析到当前目录所在的本机挂载点，误报本机介质。介质无从判定，
+        // 直接 Unknown，调用方按 HDD 保守处理（TreatsAsHdd / AutoMode 顺序写）。
+        if (!OperatingSystem.IsWindows() && IsWindowsStylePath(path))
+            return DiskMediaKind.Unknown;
+
         try
         {
             string full = Path.GetFullPath(path);
@@ -60,6 +67,19 @@ public static class DiskMedia
         {
             return DiskMediaKind.Unknown;
         }
+    }
+
+    /// <summary>UNC 前缀（\\ 或 //）或盘符模式（^[A-Za-z]:[\\/]）。</summary>
+    internal static bool IsWindowsStylePath(string path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Length < 2) return false;
+        if ((path[0] == '\\' && path[1] == '\\')
+            || (path[0] == '/' && path[1] == '/'))
+            return true;
+        return path.Length >= 3
+            && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))
+            && path[1] == ':'
+            && (path[2] == '\\' || path[2] == '/');
     }
 
     private static DiskMediaKind DetectFromMounts(string fullPath)

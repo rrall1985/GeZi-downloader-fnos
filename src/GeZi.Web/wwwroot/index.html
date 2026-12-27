@@ -88,6 +88,9 @@
     <!-- 灵动岛提示 -->
     <div class="island" id="island"></div>
 
+    <!-- standalone 无密码警告（网关入口不显示，由 /api/status 驱动） -->
+    <div class="security-banner hidden" id="securityBanner" role="alert"></div>
+
     <!-- ── 下载 ── -->
     <section class="view" id="view-home">
       <div class="view-head">
@@ -477,6 +480,15 @@
       </div>
 
       <div class="card settings-card">
+        <h2 class="settings-title">检查更新</h2>
+        <p class="about-text">从 GitHub Releases（rrall1985/GeZi-downloader-fnos）检查是否有新版本，网络走「设置」中的代理配置。</p>
+        <div class="update-row">
+          <button id="checkUpdateBtn" class="btn solid sm" type="button">检查更新</button>
+          <span class="update-result" id="updateResult"></span>
+        </div>
+      </div>
+
+      <div class="card settings-card">
         <h2 class="settings-title">使用教程</h2>
         <ol class="about-list">
           <li>在「登录」页添加网盘账号（夸克 / UC / 阿里云盘可扫码登录，迅雷可短信或账号密码登录）。</li>
@@ -540,6 +552,36 @@
       <span class="batch-count" id="batchCount"></span>
       <button id="cancelBatchBtn" class="btn ghost">取消</button>
       <button id="startBatchBtn" class="btn solid">开始解析</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════ 视频预览弹窗 ══════ -->
+<div class="modal-mask hidden" id="previewModal">
+  <div class="modal modal-wide">
+    <div class="modal-head">
+      <h2 id="previewTitle">预览</h2>
+      <button class="modal-close" id="closePreviewBtn" title="关闭">×</button>
+    </div>
+    <video id="previewVideo" class="preview-video" controls playsinline preload="metadata"></video>
+    <div class="hint">浏览器无法解码的编码（如部分 mkv）可能只有声音或无法播放，可在 NAS 文件管理中打开原文件。</div>
+  </div>
+</div>
+
+<!-- ══════ 任务路径弹窗（打开所在目录的 Web 等价物） ══════ -->
+<div class="modal-mask hidden" id="pathModal">
+  <div class="modal modal-wide">
+    <div class="modal-head">
+      <h2>文件路径</h2>
+      <button class="modal-close" id="closePathBtn" title="关闭">×</button>
+    </div>
+    <div class="path-label">NAS 完整路径</div>
+    <div class="path-value" id="pathFull"></div>
+    <div class="path-label">所在目录</div>
+    <div class="path-value" id="pathDir"></div>
+    <div class="modal-actions path-actions">
+      <button id="copyPathBtn" class="btn solid sm" type="button">复制完整路径</button>
+      <button id="copyDirBtn" class="btn secondary sm" type="button">复制所在目录</button>
     </div>
   </div>
 </div>

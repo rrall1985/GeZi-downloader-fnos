@@ -1,0 +1,23 @@
+[
+  {
+    "stepTitle": "Web 访问密码（可选）",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "从飞牛桌面打开本应用时由飞牛统一网关校验登录态，无需密码。此密码仅用于独立端口（standalone）直连访问；留空表示独立端口不设密码（界面会显示警告）。安装后可在应用设置中修改。"
+      },
+      {
+        "type": "password",
+        "field": "gezi_web_password",
+        "label": "Web 访问密码（可选）",
+        "initValue": "",
+        "rules": [
+          {
+            "required": false,
+            "message": "可留空；如填写，建议至少 8 位"
+          }
+        ]
+      }
+    ]
+  }
+]

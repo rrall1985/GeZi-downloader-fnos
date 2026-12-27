@@ -52,9 +52,11 @@ namespace GeZi.Core.Support
     /// </summary>
     public static class OpenSslTls
     {
-        // Linux 版：直接用系统 OpenSSL 3.5+ 共享库（容器镜像内置 3.5.7）。
-        // pan.quark.cn 的 ALB 按 ClientHello 的 supported_groups 大小过滤，
-        // 必须 OpenSSL 3.5+（含 X25519MLKEM768 后量子混合组）才能通过。
+        // Linux 版：直接加载系统 libssl.so.3（桥保留不删）。
+        // 容器基础镜像 aspnet:10.0-resolute 自带 OpenSSL 3.5.5（含
+        // X25519MLKEM768），与此前自编译 3.5.7 同属 3.5 线；阶段 0 真机
+        // 验证 .NET 10 原生 SocketsHttpHandler + 系统 OpenSSL 3.0.20 亦可
+        // 完成夸克扫码换态，故不再自编译/替换 OpenSSL。
         private const string SslDll = "libssl.so.3";
         private const string CryptoDll = "libcrypto.so.3";
 
