@@ -149,15 +149,16 @@ const mq = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const dark = themeMode === 'dark' || (themeMode === 'auto' && mq.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  $('themeLabel').textContent = '主题：' + THEME_LABEL[themeMode];
+  $$('#themeSeg .seg-item').forEach(b =>
+    b.classList.toggle('active', b.dataset.themeMode === themeMode));
 }
 mq.addEventListener?.('change', () => { if (themeMode === 'auto') applyTheme(); });
-$('themeBtn').onclick = () => {
-  themeMode = THEME_SEQ[(THEME_SEQ.indexOf(themeMode) + 1) % 3];
+$$('#themeSeg .seg-item').forEach(b => b.onclick = () => {
+  themeMode = b.dataset.themeMode;
   localStorage.setItem('gezi-theme', themeMode);
   applyTheme();
   island('已切换为' + THEME_LABEL[themeMode] + '主题');
-};
+});
 
 /* ── 侧栏视图切换 ── */
 $$('.nav-item').forEach(btn => btn.onclick = () => {
@@ -172,7 +173,8 @@ $$('.nav-item').forEach(btn => btn.onclick = () => {
 /* ── 小贴士（12 秒轮换） ── */
 function showTip() {
   $('tipsText').textContent = TIPS[tipIdx];
-  $('tipsIdx').textContent = `${tipIdx + 1} / ${TIPS.length}`;
+  $('tipsDots').innerHTML = TIPS.map((_, i) =>
+    `<i class="${i === tipIdx ? 'on' : ''}"></i>`).join('');
 }
 $('tipsNext').onclick = () => { tipIdx = (tipIdx + 1) % TIPS.length; showTip(); resetTipTimer(); };
 let tipTimer;
@@ -186,6 +188,8 @@ async function loadStatus() {
     $('statusBadge').textContent =
       `${s.opensslAvailable ? ver : 'OpenSSL 不可用'} · 全局并发 ${s.recommendedGlobalConcurrency ?? '—'} · v${s.version || ''}`;
     renderPanMatrix(s.pans);
+    $$('.about-version').forEach(el =>
+      el.textContent = 'v' + (s.version || '?'));
   } catch (e) {
     $('statusBadge').textContent = '服务连接异常';
   }
@@ -208,10 +212,18 @@ async function loadAccounts() {
   refreshAccountsView();
 }
 function refreshAccountsView() {
+  // 四网盘列（原版登录页四列平铺 + 竖线分隔）
+  $('panColumns').innerHTML = Object.keys(PAN_NAME).map(kind => {
+    const mine = accounts.filter(a => a.kind === kind);
+    const status = mine.length
+      ? mine.map(a => `<div class="pan-col-status"><span class="${a.hasCredential ? 'ok' : 'miss'}">${a.hasCredential ? '已登录' : '凭据缺失'}</span> · ${esc(a.label || '未命名')}</div>`).join('')
+      : '<div class="pan-col-status">未登录</div>';
+    return `<div class="pan-col"><div class="pan-col-name">${PAN_NAME[kind]}</div>${status}</div>`;
+  }).join('');
   // 账号卡片
   const list = $('accountList');
   if (!accounts.length) {
-    list.innerHTML = '<div class="empty" style="grid-column:1/-1">还没有账号。点击右上角「添加账号」或「夸克扫码登录」开始。</div>';
+    list.innerHTML = '';
   } else {
     list.innerHTML = accounts.map(a => {
       const initial = (a.label || PAN_NAME[a.kind] || '?').trim().charAt(0).toUpperCase();
@@ -273,7 +285,7 @@ $('saveAccountBtn').onclick = async () => {
 
 /* ── 解析 ── */
 async function parseShare() {
-  if (!accounts.length) { island('请先在「网盘账号」里添加账号', 'error'); return; }
+  if (!accounts.length) { island('请先在「登录」页添加账号', 'error'); return; }
   const btn = $('parseBtn');
   btn.disabled = true;
   try {
@@ -292,15 +304,17 @@ async function parseShare() {
       `${res.share.kindName || PAN_NAME[res.share.kind] || ''} · 共 ${fileCount} 个文件`
       + (dirCount ? ` · ${dirCount} 个文件夹` : '');
     $('fileList').innerHTML = currentEntries.map((e, i) => {
-      const indent = `style="padding-left:${12 + (e.depth || 0) * 18}px"`;
+      const indent = `style="padding-left:${10 + (e.depth || 0) * 18}px"`;
       if (e.isDir) return `
       <div class="file-item dir-item" ${indent}>
-        <span class="fname" title="${esc(e.relativePath || e.name)}">📁 ${esc(e.name)}</span>
+        <svg viewBox="0 0 24 24" class="file-icon"><path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18z"/></svg>
+        <span class="fname" title="${esc(e.relativePath || e.name)}">${esc(e.name)}</span>
         <span class="fsize"></span>
       </div>`;
       return `
       <label class="file-item" ${indent}>
         <input type="checkbox" data-i="${i}" checked>
+        <svg viewBox="0 0 24 24" class="file-icon"><path d="M6 22a2 2 0 01-2-2V4a2 2 0 012-2h8a2.4 2.4 0 011.7.7l3.6 3.6A2.4 2.4 0 0120 8v12a2 2 0 01-2 2zM14 2v5a1 1 0 001 1h5"/></svg>
         <span class="fname" title="${esc(e.relativePath || e.name)}">${esc(e.name)}</span>
         <span class="fsize">${fmtSize(e.size)}</span>
       </label>`;
@@ -350,8 +364,26 @@ async function startDownload() {
   } catch (e) { island(e.message, 'error'); }
 }
 $('startDownloadBtn').onclick = startDownload;
+$('downloadAllBtn').onclick = () => {
+  $('fileList').querySelectorAll('input[type=checkbox]')
+    .forEach(c => c.checked = true);
+  $('selectAll').checked = true;
+  startDownload();
+};
+$$('#modeSeg .seg-item').forEach(b => b.onclick = () => {
+  $$('#modeSeg .seg-item').forEach(x => x.classList.toggle('active', x === b));
+  $('sharePanel').classList.toggle('hidden', b.dataset.mode !== 'share');
+  $('drivePanel').classList.toggle('hidden', b.dataset.mode !== 'drive');
+});
 
 /* ── 任务 ── */
+let taskFilter = 'all';
+let lastTasks = [];
+$$('#taskFilter .seg-item').forEach(b => b.onclick = () => {
+  taskFilter = b.dataset.filter;
+  $$('#taskFilter .seg-item').forEach(x => x.classList.toggle('active', x === b));
+  renderTasks(lastTasks);
+});
 async function loadTasks() {
   let tasks;
   try { tasks = await api('tasks'); } catch { return; }
@@ -366,24 +398,42 @@ async function loadTasks() {
   const badge = $('navTaskCount');
   badge.classList.toggle('hidden', !running);
   badge.textContent = running || '';
+  $('pendingBtn').classList.toggle('hidden', !pending.length);
+  $('pendingCount').textContent = pending.length;
+  lastTasks = tasks;
+  renderTasks(tasks);
+}
+function taskMatchesFilter(t) {
+  if (taskFilter === 'active')
+    return ['downloading', 'queued', 'paused', 'pending'].includes(t.status);
+  if (taskFilter === 'failed')
+    return ['error', 'cancelled'].includes(t.status);
+  if (taskFilter === 'completed') return t.status === 'completed';
+  return true;
+}
+function renderTasks(all) {
+  const tasks = all.filter(taskMatchesFilter);
   const box = $('taskList');
   if (!tasks.length) {
-    box.innerHTML = '<div class="empty">暂无下载任务。去「解析下载」粘贴一个分享链接试试。</div>';
+    box.innerHTML = all.length
+      ? '<div class="empty"><div class="empty-title">没有符合筛选的任务</div></div>'
+      : '<div class="empty"><div class="empty-title">暂无下载任务</div>'
+        + '<div class="empty-sub">在「下载」页解析链接并选择文件后，任务会出现在这里</div></div>';
     return;
   }
   box.innerHTML = tasks.map(t => {
     const cls = t.status === 'completed' ? 'done' : t.status === 'error' ? 'err' : '';
     const actions = t.status === 'downloading' || t.status === 'queued'
-      ? `<button class="btn ghost sm" data-act="pause" data-id="${t.id}">暂停</button>
-         <button class="btn danger sm" data-act="cancel" data-id="${t.id}">取消</button>`
+      ? `<button class="btn ghost" data-act="pause" data-id="${t.id}">暂停</button>
+         <button class="btn danger" data-act="cancel" data-id="${t.id}">取消</button>`
       : t.status === 'paused' || t.status === 'pending'
-      ? `<button class="btn subtle sm" data-act="resume" data-id="${t.id}">继续下载</button>
-         <button class="btn danger sm" data-act="cancel" data-id="${t.id}">取消</button>
-         <button class="btn danger sm" data-act="delete" data-id="${t.id}">删除</button>`
+      ? `<button class="btn ghost" data-act="resume" data-id="${t.id}">继续下载</button>
+         <button class="btn danger" data-act="cancel" data-id="${t.id}">取消</button>
+         <button class="btn danger" data-act="delete" data-id="${t.id}">删除</button>`
       : t.status === 'error'
-      ? `<button class="btn subtle sm" data-act="resume" data-id="${t.id}">重试</button>
-         <button class="btn danger sm" data-act="delete" data-id="${t.id}">删除</button>`
-      : `<button class="btn danger sm" data-act="delete" data-id="${t.id}">删除</button>`;
+      ? `<button class="btn ghost" data-act="resume" data-id="${t.id}">重试</button>
+         <button class="btn danger" data-act="delete" data-id="${t.id}">删除</button>`
+      : `<button class="btn danger" data-act="delete" data-id="${t.id}">删除</button>`;
     return `<div class="task-item">
       <div class="task-row">
         <span class="tname" title="${esc(t.name)}">${esc(t.name)}</span>
@@ -391,9 +441,12 @@ async function loadTasks() {
         <span class="state ${t.status}">${STATE_TEXT[t.status] || t.status}</span>
         <span class="task-actions">${actions}</span>
       </div>
-      <div class="progress ${cls}"><div style="width:${Math.min(100, t.percent || 0).toFixed(1)}%"></div></div>
-      ${t.error ? `<div class="hint" style="color:var(--danger)">${esc(t.error)}</div>` : ''}
-      ${t.phase ? `<div class="hint">${esc(t.phase)}</div>` : ''}
+      <div class="progress-row">
+        <div class="progress ${cls}"><div style="width:${Math.min(100, t.percent || 0).toFixed(1)}%"></div></div>
+        <span class="percent">${(t.percent || 0).toFixed(1)}%</span>
+      </div>
+      ${t.error ? `<div class="task-hint err">${esc(t.error)}</div>` : ''}
+      ${t.phase ? `<div class="task-hint">${esc(t.phase)}</div>` : ''}
     </div>`;
   }).join('');
   box.querySelectorAll('button[data-act]').forEach(b => b.onclick = async () => {
@@ -409,6 +462,7 @@ async function loadTasks() {
   });
 }
 $('refreshTasksBtn').onclick = loadTasks;
+$('pendingBtn').onclick = () => $('resumePendingBtn').click();
 
 /* ── 夸克扫码登录（两个入口共用） ── */
 async function startQrLogin() {

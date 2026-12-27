@@ -25,90 +25,126 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<!-- ══════ 标题栏（原版：36px，只留品牌文字；右侧放服务状态，窗口按钮由飞牛提供） ══════ -->
+<header class="titlebar">
+  <span class="titlebar-brand">鸽子下载</span>
+  <span class="titlebar-status" id="statusBadge">正在连接服务…</span>
+</header>
+
 <div class="app">
 
-  <!-- ══════ 侧栏 ══════ -->
+  <!-- ══════ 侧栏（原版 220px 白底，靠底色差与内容区分隔） ══════ -->
   <aside class="sidebar">
     <div class="brand">
       <img src="logo.png" alt="" class="brand-logo">
       <div class="brand-text">
         <div class="brand-name">鸽子下载</div>
-        <div class="brand-sub">飞牛 fnOS 版</div>
+        <div class="brand-sub">多网盘下载器</div>
       </div>
     </div>
 
     <nav class="nav">
       <button class="nav-item active" data-view="home">
-        <svg viewBox="0 0 24 24" class="ni"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
-        解析下载
+        <svg viewBox="0 0 24 24" class="ni"><path d="M12 3v12m-5.5-5.5L12 15l5.5-5.5M4 19h16"/></svg>
+        下载
       </button>
       <button class="nav-item" data-view="tasks">
-        <svg viewBox="0 0 24 24" class="ni"><path d="M4 6h16M4 12h16M4 18h10"/><path d="M18 15l3 3-3 3" transform="translate(-1,-2)"/></svg>
-        下载任务
+        <svg viewBox="0 0 24 24" class="ni"><path d="M3 12h4l2.5-6 5 12L17 12h4"/></svg>
+        任务
         <span class="nav-badge hidden" id="navTaskCount"></span>
       </button>
       <button class="nav-item" data-view="settings">
-        <svg viewBox="0 0 24 24" class="ni"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>
+        <svg viewBox="0 0 24 24" class="ni"><circle cx="12" cy="12" r="3.5"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1z"/></svg>
         设置
       </button>
       <button class="nav-item" data-view="accounts">
-        <svg viewBox="0 0 24 24" class="ni"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.4"/><path d="M15.5 14.6c2.6.2 4.3 1.6 4.9 4.4"/></svg>
-        网盘账号
+        <svg viewBox="0 0 24 24" class="ni"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c0-3.6 3.4-6.5 7.5-6.5s7.5 2.9 7.5 6.5"/></svg>
+        登录
+      </button>
+      <button class="nav-item" data-view="about">
+        <svg viewBox="0 0 24 24" class="ni"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3M12 17h.01"/></svg>
+        关于
       </button>
     </nav>
 
+    <!-- 小贴士（原版侧栏左下角常驻卡：标题 + 正文 + 进度点 + 下一条） -->
     <div class="tips" id="tipsCard">
-      <div class="tips-title">小贴士</div>
+      <div class="tips-title">
+        <svg viewBox="0 0 24 24" class="tips-star"><path d="M12 .4c1.28 7.77 3.83 10.32 11.6 11.6C15.83 13.28 13.28 15.83 12 23.6 10.72 15.83 8.17 13.28.4 12 8.17 10.72 10.72 8.17 12 .4z"/></svg>
+        小贴士
+      </div>
       <div class="tips-text" id="tipsText"></div>
       <div class="tips-foot">
-        <span id="tipsIdx">1 / 8</span>
-        <button class="tips-next" id="tipsNext" title="下一条">→</button>
+        <span class="tips-dots" id="tipsDots"></span>
+        <button class="tips-next" id="tipsNext" title="下一条">
+          <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+        </button>
       </div>
-    </div>
-
-    <div class="sidebar-foot">
-      <button id="themeBtn" class="theme-btn" title="切换主题">
-        <svg viewBox="0 0 24 24" class="ni" id="themeIcon"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>
-        <span id="themeLabel">主题：跟随系统</span>
-      </button>
-      <div class="status-line" id="statusBadge">正在连接服务…</div>
     </div>
   </aside>
 
-  <!-- ══════ 主内容 ══════ -->
+  <!-- ══════ 内容区（原版浅灰底，页面边距 24） ══════ -->
   <main class="main">
     <!-- 灵动岛提示 -->
     <div class="island" id="island"></div>
 
-    <!-- ── 解析下载 ── -->
+    <!-- ── 下载 ── -->
     <section class="view" id="view-home">
       <div class="view-head">
-        <h1>解析下载</h1>
-        <p class="view-sub">粘贴四网盘分享链接，免转存直链下载到 NAS</p>
+        <h1>下载</h1>
+        <p class="view-sub">粘贴分享链接解析，或先登录后在「我的网盘」里选择文件</p>
       </div>
 
-      <div class="card parse-card">
+      <!-- 模式切换：分段控件（原版同款） -->
+      <div class="seg mode-seg" id="modeSeg">
+        <button class="seg-item active" data-mode="share">分享链接</button>
+        <button class="seg-item" data-mode="drive">我的网盘</button>
+      </div>
+
+      <div id="sharePanel">
+        <!-- 解析行：链接输入 + 扫码 + 提取码 + 解析（原版一行排布） -->
         <div class="parse-row">
           <input id="shareText" class="input lg" type="text"
-                 placeholder="粘贴夸克 / UC / 阿里云盘 / 迅雷云盘 分享链接或完整口令" autocomplete="off">
-          <button id="parseBtn" class="btn solid">解析</button>
+                 placeholder="粘贴分享链接…" autocomplete="off">
+          <button id="qrLoginBtn" class="icon-btn" title="夸克扫码登录">
+            <svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 012-2h2M17 3h2a2 2 0 012 2v2M21 17v2a2 2 0 01-2 2h-2M7 21H5a2 2 0 01-2-2v-2M3 12h18"/></svg>
+          </button>
+          <input id="passcode" class="input lg passcode" type="text" placeholder="提取码" autocomplete="off">
+          <button id="parseBtn" class="btn solid parse-btn">解析</button>
         </div>
-        <div class="parse-sub">
-          <input id="passcode" class="input" type="text" placeholder="提取码（选填）" autocomplete="off">
+        <div class="account-row">
+          <label for="parseAccount">使用账号</label>
           <select id="parseAccount" class="input"></select>
-          <button id="qrLoginBtn" class="btn ghost">夸克扫码登录</button>
+          <span class="account-hint">自动识别夸克 / UC / 阿里云盘 / 迅雷云盘分享</span>
         </div>
-      </div>
 
-      <div class="card hidden" id="parseResult">
-        <div class="card-head">
-          <h2 id="resultTitle">解析结果</h2>
-          <label class="check-all">
-            <input type="checkbox" id="selectAll" checked> 全选
-          </label>
+        <!-- 文件列表卡（原版常驻，空状态居中） -->
+        <div class="card file-card" id="parseResult">
+          <div class="card-head">
+            <h2 id="resultTitle">文件列表</h2>
+            <label class="check-all">
+              <input type="checkbox" id="selectAll" checked> 全选
+            </label>
+          </div>
+          <div class="file-list" id="fileList">
+            <div class="file-empty">
+              <div class="file-empty-title">还没有内容</div>
+              <div class="file-empty-sub">粘贴分享链接解析，或切到「我的网盘」选择文件</div>
+            </div>
+          </div>
         </div>
-        <div class="file-list" id="fileList"></div>
+
+        <!-- 底部操作条：下载选中 / 下载全部（原版）+ 保存到 / 性能模式（Web 必需） -->
         <div class="dl-bar">
+          <button id="startDownloadBtn" class="btn solid">
+            <svg viewBox="0 0 24 24" class="bi"><path d="M12 3v12m-5.5-5.5L12 15l5.5-5.5M4 19h16"/></svg>
+            下载选中
+          </button>
+          <button id="downloadAllBtn" class="btn secondary">
+            <svg viewBox="0 0 24 24" class="bi"><path d="M12 3v12m-5.5-5.5L12 15l5.5-5.5M4 19h16"/></svg>
+            下载全部
+          </button>
+          <div class="dl-spacer"></div>
           <div class="dl-field">
             <label for="destDir">保存到</label>
             <input id="destDir" class="input" type="text" placeholder="downloads（NAS 下载目录）" autocomplete="off">
@@ -122,30 +158,50 @@
               <button data-chunk="3000" class="seg-item">超载</button>
             </div>
           </div>
-          <button id="startDownloadBtn" class="btn solid lg-btn">开始下载</button>
+        </div>
+      </div>
+
+      <div id="drivePanel" class="hidden">
+        <div class="card file-card">
+          <div class="file-empty">
+            <div class="file-empty-title">Web 版暂不支持浏览「我的网盘」</div>
+            <div class="file-empty-sub">请在「分享链接」里粘贴分享链接解析下载；账号在「登录」页管理</div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- ── 下载任务 ── -->
+    <!-- ── 任务 ── -->
     <section class="view hidden" id="view-tasks">
-      <div class="view-head row">
-        <div>
-          <h1>下载任务</h1>
-          <p class="view-sub">支持暂停 / 继续 / 取消，断点续传</p>
-        </div>
-        <div class="head-actions">
-          <button id="clearFinishedBtn" class="btn ghost">清空历史</button>
-          <button id="refreshTasksBtn" class="btn ghost">刷新</button>
-        </div>
+      <div class="view-head">
+        <h1>任务</h1>
+        <p class="view-sub">每行可暂停 / 继续 / 取消 / 删除<span class="dot-sep">·</span>文件下载到 NAS 下载目录</p>
       </div>
+
+      <div class="task-toolbar">
+        <div class="seg" id="taskFilter">
+          <button class="seg-item active" data-filter="all">全部</button>
+          <button class="seg-item" data-filter="active">进行中</button>
+          <button class="seg-item" data-filter="failed">失败/跳过</button>
+          <button class="seg-item" data-filter="completed">已完成</button>
+        </div>
+        <div class="dl-spacer"></div>
+        <button id="pendingBtn" class="btn ghost hidden" title="上次没下完的任务，点这里继续">
+          未完成 <span class="pending-badge" id="pendingCount">0</span>
+        </button>
+        <button id="clearFinishedBtn" class="btn ghost">清空已完成</button>
+        <button id="refreshTasksBtn" class="btn ghost">刷新</button>
+      </div>
+
       <div class="pending-banner hidden" id="pendingBanner">
         <span id="pendingText"></span>
         <button id="resumePendingBtn" class="btn solid sm">全部继续</button>
       </div>
-      <div class="task-list" id="taskList"></div>
-    </section>
 
+      <div class="card task-card">
+        <div class="task-list" id="taskList"></div>
+      </div>
+    </section>
 
     <!-- ── 设置 ── -->
     <section class="view hidden" id="view-settings">
@@ -153,112 +209,134 @@
         <h1>设置</h1>
         <p class="view-sub">保存后立即生效（代理对新建连接生效，下载目录对新任务生效）</p>
       </div>
-      <div class="card">
-        <div class="card-head"><h2>下载</h2></div>
-        <div class="form-grid">
-          <div class="field">
-            <label for="setDownloadSubdir">默认保存子目录（相对 NAS 下载目录）</label>
-            <input id="setDownloadSubdir" class="input" type="text" placeholder="留空 = 下载目录根" autocomplete="off">
-          </div>
-          <div class="field">
-            <label for="setMaxConcurrentTasks">同时下载任务数（1~16）</label>
-            <input id="setMaxConcurrentTasks" class="input" type="number" min="1" max="16">
-          </div>
-          <div class="field">
-            <label for="setRateLimitMB">全局限速 MB/s（0 = 不限速）</label>
-            <input id="setRateLimitMB" class="input" type="number" min="0" step="0.5">
-          </div>
-          <div class="field">
-            <label for="setDefaultChunkCount">默认单任务连接数（0 = 自动）</label>
-            <input id="setDefaultChunkCount" class="input" type="number" min="0" max="4096">
-          </div>
-          <div class="field">
-            <label for="setGlobalConcurrency">全局并发天花板（0 = 自动推导）</label>
-            <input id="setGlobalConcurrency" class="input" type="number" min="0" max="16384">
-          </div>
-          <div class="field">
-            <label for="setHistoryLimit">历史任务保留条数（10~1000）</label>
-            <input id="setHistoryLimit" class="input" type="number" min="10" max="1000">
+
+      <div class="card settings-card">
+        <h2 class="settings-title">网络与下载</h2>
+
+        <div class="set-row">
+          <div class="set-label">默认保存子目录<span>相对 NAS 下载目录，留空为下载目录根</span></div>
+          <input id="setDownloadSubdir" class="input set-control" type="text" placeholder="留空 = 下载目录根" autocomplete="off">
+        </div>
+        <div class="set-row">
+          <div class="set-label">同时下载任务数<span>1~16，机械盘建议 1~2</span></div>
+          <input id="setMaxConcurrentTasks" class="input set-control" type="number" min="1" max="16">
+        </div>
+        <div class="set-row">
+          <div class="set-label">全局限速<span>MB/s，0 = 不限速（吃满宽带）</span></div>
+          <input id="setRateLimitMB" class="input set-control" type="number" min="0" step="0.5">
+        </div>
+        <div class="set-row">
+          <div class="set-label">单文件并发连接数<span>0 = 按文件大小自动</span></div>
+          <input id="setDefaultChunkCount" class="input set-control" type="number" min="0" max="4096">
+        </div>
+        <div class="set-row">
+          <div class="set-label">全局并发天花板<span>0 = 自动推导</span></div>
+          <input id="setGlobalConcurrency" class="input set-control" type="number" min="0" max="16384">
+        </div>
+        <div class="set-row">
+          <div class="set-label">各网盘并发上限<span>夸克 / UC / 阿里 / 迅雷</span></div>
+          <div class="set-control pan-conc">
+            <label>夸克<input id="setQuarkConcurrency" class="input" type="number" min="1" max="4096"></label>
+            <label>UC<input id="setUcConcurrency" class="input" type="number" min="1" max="4096"></label>
+            <label>阿里<input id="setAliyunConcurrency" class="input" type="number" min="1" max="4096"></label>
+            <label>迅雷<input id="setXunleiConcurrency" class="input" type="number" min="1" max="4096"></label>
           </div>
         </div>
-        <div class="form-grid">
-          <div class="field"><label for="setQuarkConcurrency">夸克并发上限</label>
-            <input id="setQuarkConcurrency" class="input" type="number" min="1" max="4096"></div>
-          <div class="field"><label for="setUcConcurrency">UC 并发上限</label>
-            <input id="setUcConcurrency" class="input" type="number" min="1" max="4096"></div>
-          <div class="field"><label for="setAliyunConcurrency">阿里云盘并发上限</label>
-            <input id="setAliyunConcurrency" class="input" type="number" min="1" max="4096"></div>
-          <div class="field"><label for="setXunleiConcurrency">迅雷云盘并发上限</label>
-            <input id="setXunleiConcurrency" class="input" type="number" min="1" max="4096"></div>
+        <div class="set-row">
+          <div class="set-label">历史任务保留条数<span>10~1000，只裁最旧的已结束任务</span></div>
+          <input id="setHistoryLimit" class="input set-control" type="number" min="10" max="1000">
         </div>
-        <label class="check-all"><input type="checkbox" id="setAutoResume">
-          服务重启后自动继续待续传任务（默认关，手动确认更安全）</label>
-        <div class="field" style="margin-top:12px">
-          <label for="setCompletionNotify">任务完成通知</label>
-          <select id="setCompletionNotify" class="input">
+        <div class="set-row">
+          <div class="set-label">自动续传<span>服务重启后自动继续待续传任务（默认关，手动确认更安全）</span></div>
+          <label class="check-all set-control-check"><input type="checkbox" id="setAutoResume"> 开启</label>
+        </div>
+        <div class="set-row last">
+          <div class="set-label">任务完成通知</div>
+          <select id="setCompletionNotify" class="input set-control">
             <option value="island">页面内提示</option>
             <option value="browser">浏览器通知</option>
             <option value="none">不通知</option>
           </select>
         </div>
       </div>
-      <div class="card">
-        <div class="card-head"><h2>代理</h2></div>
-        <div class="form-grid">
-          <div class="field">
-            <label for="setProxyMode">代理模式</label>
-            <select id="setProxyMode" class="input">
-              <option value="none">直连（默认）</option>
-              <option value="http">HTTP 代理</option>
-              <option value="socks5">SOCKS5 代理</option>
-              <option value="system">跟随系统/环境变量</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="setProxyHost">代理主机</label>
-            <input id="setProxyHost" class="input" type="text" placeholder="例如 192.168.1.10" autocomplete="off">
-          </div>
-          <div class="field">
-            <label for="setProxyPort">代理端口</label>
-            <input id="setProxyPort" class="input" type="number" min="0" max="65535">
-          </div>
-          <div class="field">
-            <label for="setProxyUsername">代理用户名（可选）</label>
-            <input id="setProxyUsername" class="input" type="text" autocomplete="off">
-          </div>
-          <div class="field">
-            <label for="setProxyPassword">代理密码（留空保持不变）</label>
-            <input id="setProxyPassword" class="input" type="password" autocomplete="new-password">
-          </div>
-          <div class="field">
-            <label class="check-all" style="margin-top:22px">
-              <input type="checkbox" id="setClearProxyPassword"> 清除已保存的代理密码</label>
-          </div>
+
+      <div class="card settings-card">
+        <h2 class="settings-title">代理</h2>
+        <div class="set-row">
+          <div class="set-label">代理模式<span>无特殊网络环境建议直连</span></div>
+          <select id="setProxyMode" class="input set-control">
+            <option value="none">直连（默认）</option>
+            <option value="http">HTTP 代理</option>
+            <option value="socks5">SOCKS5 代理</option>
+            <option value="system">跟随系统/环境变量</option>
+          </select>
+        </div>
+        <div class="set-row">
+          <div class="set-label">代理主机</div>
+          <input id="setProxyHost" class="input set-control" type="text" placeholder="例如 192.168.1.10" autocomplete="off">
+        </div>
+        <div class="set-row">
+          <div class="set-label">代理端口</div>
+          <input id="setProxyPort" class="input set-control" type="number" min="0" max="65535">
+        </div>
+        <div class="set-row">
+          <div class="set-label">代理用户名<span>可选</span></div>
+          <input id="setProxyUsername" class="input set-control" type="text" autocomplete="off">
+        </div>
+        <div class="set-row">
+          <div class="set-label">代理密码<span>留空保持不变，加密存储不回显</span></div>
+          <input id="setProxyPassword" class="input set-control" type="password" autocomplete="new-password">
+        </div>
+        <div class="set-row last">
+          <div class="set-label">清除已保存的代理密码</div>
+          <label class="check-all set-control-check"><input type="checkbox" id="setClearProxyPassword"> 清除</label>
         </div>
         <div class="hint" id="proxyHint">代理对新建连接生效；夸克/UC 接口对代理较敏感，无特殊网络环境建议直连。</div>
-        <div class="form-actions">
-          <button id="saveSettingsBtn" class="btn solid">保存设置</button>
+      </div>
+
+      <div class="card settings-card">
+        <h2 class="settings-title">外观</h2>
+        <div class="set-row last">
+          <div class="set-label">主题</div>
+          <div class="seg" id="themeSeg">
+            <button class="seg-item" data-theme-mode="light">亮色</button>
+            <button class="seg-item" data-theme-mode="dark">深色</button>
+            <button class="seg-item" data-theme-mode="auto">跟随系统</button>
+          </div>
         </div>
+      </div>
+
+      <div class="form-actions">
+        <button id="saveSettingsBtn" class="btn solid">保存设置</button>
       </div>
     </section>
 
-    <!-- ── 网盘账号 ── -->
+    <!-- ── 登录 ── -->
     <section class="view hidden" id="view-accounts">
-      <div class="view-head row">
-        <div>
-          <h1>网盘账号</h1>
-          <p class="view-sub">按网盘隔离保存，凭据加密存储</p>
-        </div>
-        <div class="head-actions">
-          <button id="qrLoginBtn2" class="btn ghost">夸克扫码登录</button>
-          <button id="addAccountBtn" class="btn solid">添加账号</button>
-        </div>
+      <div class="view-head">
+        <h1>登录</h1>
+        <p class="view-sub">四家可同时登录。凭证只加密存在 NAS 本地，不外传。</p>
       </div>
 
-      <div class="account-grid" id="accountList"></div>
+      <!-- 网盘账号卡：四列平铺 + 竖线分隔（原版 PanCard） -->
+      <div class="card settings-card">
+        <div class="card-head">
+          <h2 class="settings-title">
+            <svg viewBox="0 0 24 24" class="title-icon"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c0-3.6 3.4-6.5 7.5-6.5s7.5 2.9 7.5 6.5"/></svg>
+            网盘账号
+          </h2>
+          <div class="head-actions">
+            <button id="qrLoginBtn2" class="btn ghost sm">夸克扫码登录</button>
+            <button id="addAccountBtn" class="btn solid sm">添加账号</button>
+          </div>
+        </div>
+        <div class="pan-columns" id="panColumns"></div>
+      </div>
 
-      <div class="card hidden" id="accountForm">
-        <div class="card-head"><h2>添加账号</h2></div>
+      <div class="account-list" id="accountList"></div>
+
+      <div class="card settings-card hidden" id="accountForm">
+        <div class="card-head"><h2 class="settings-title">添加账号</h2></div>
         <div class="form-grid">
           <div class="field">
             <label for="accKind">网盘类型</label>
@@ -277,14 +355,67 @@
         <div id="credFields"></div>
         <div class="hint" id="credHint"></div>
         <div class="form-actions">
-          <button id="cancelAccountBtn" class="btn subtle">取消</button>
+          <button id="cancelAccountBtn" class="btn ghost">取消</button>
           <button id="saveAccountBtn" class="btn solid">保存账号</button>
         </div>
       </div>
 
-      <div class="card" id="panMatrixCard">
-        <div class="card-head"><h2>网盘支持情况</h2></div>
+      <div class="card settings-card" id="panMatrixCard">
+        <div class="card-head"><h2 class="settings-title">当前状态</h2></div>
         <div class="pan-matrix" id="panMatrix"></div>
+      </div>
+    </section>
+
+    <!-- ── 关于 ── -->
+    <section class="view hidden" id="view-about">
+      <div class="view-head">
+        <h1>关于</h1>
+        <p class="view-sub">鸽子下载 —— 多网盘下载器</p>
+      </div>
+
+      <div class="card settings-card about-hero">
+        <img src="logo.png" alt="" class="about-logo">
+        <div>
+          <div class="about-name">鸽子下载 <span class="version-badge about-version">v?</span></div>
+          <div class="about-slogan">夸克 · UC · 阿里云盘 · 迅雷云盘 —— 一个界面全搞定</div>
+          <div class="about-meta">飞牛 fnOS 版 · 免转存直链下载到 NAS</div>
+        </div>
+      </div>
+
+      <div class="card settings-card">
+        <div class="about-grid">
+          <div><div class="about-k">版本</div><div class="about-v about-version">v?</div></div>
+          <div><div class="about-k">作者</div><div class="about-v">Yi Yuan</div></div>
+          <div><div class="about-k">开源协议</div><div class="about-v">AGPL-3.0</div></div>
+          <div><div class="about-k">隐私</div><div class="about-v">无广告 · 无遥测</div></div>
+        </div>
+      </div>
+
+      <div class="card settings-card">
+        <h2 class="settings-title">使用教程</h2>
+        <ol class="about-list">
+          <li>在「登录」页添加网盘账号（夸克可扫码登录，其余粘贴凭据）。</li>
+          <li>在「下载」页粘贴分享链接，点「解析」，勾选文件后「下载选中」。</li>
+          <li>在「任务」页查看进度，可暂停 / 继续 / 取消；服务重启后中断任务可续传。</li>
+          <li>文件下载到 NAS 的 downloads 共享目录，可在文件管理里直接查看。</li>
+        </ol>
+      </div>
+
+      <div class="card settings-card">
+        <h2 class="settings-title">注意事项</h2>
+        <ul class="about-list">
+          <li>账号凭据加密保存在 NAS 本地，不会上传到任何第三方。</li>
+          <li>免转存直链下载不占用网盘空间；直链失效后任务会自动退避重试。</li>
+          <li>本项目仅供个人学习与自用，请遵守各网盘服务条款与当地法律法规。</li>
+        </ul>
+      </div>
+
+      <div class="card settings-card">
+        <h2 class="settings-title">关注与反馈</h2>
+        <p class="about-text">
+          上游项目：<a href="https://github.com/huaotem-bot/GeZi-downloader" target="_blank" rel="noopener">huaotem-bot/GeZi-downloader</a><br>
+          飞牛版仓库：<a href="https://github.com/rrall1985/GeZi-downloader-fnos" target="_blank" rel="noopener">rrall1985/GeZi-downloader-fnos</a>
+        </p>
       </div>
     </section>
   </main>
