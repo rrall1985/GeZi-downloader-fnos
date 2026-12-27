@@ -1,4 +1,4 @@
-name: Build GeZi fnOS FPK
+1name: Build GeZi fnOS FPK
 
 on:
   push:
@@ -73,16 +73,19 @@ jobs:
           chmod +x /usr/local/bin/fnpack
 
       - name: Build FPK
-        run: fnpack build --nosign -d fpk
+        run: |
+          fnpack build --nosign -d fpk
+          mv gezi-downloader.fpk "gezi-downloader-v${{ steps.ver.outputs.value }}.fpk"
+          ls -la gezi-downloader-v*.fpk
 
       - name: Upload FPK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gezi-downloader-fpk
-          path: gezi-downloader.fpk
+          name: gezi-downloader-v${{ steps.ver.outputs.value }}-fpk
+          path: gezi-downloader-v${{ steps.ver.outputs.value }}.fpk
 
       - name: Attach to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: gezi-downloader.fpk
+          files: gezi-downloader-v${{ steps.ver.outputs.value }}.fpk
