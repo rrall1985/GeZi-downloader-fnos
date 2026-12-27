@@ -38,6 +38,13 @@ public sealed class PersistedJob
     public long UpdatedAt { get; set; }
     public long FinishedAt { get; set; }
 
+    /// <summary>
+    /// 任务来源："share"（分享下载，默认）/ "own"（我的网盘）。
+    /// 旧 JSON 无此字段时反序列化为默认值 "share"，向后兼容；
+    /// own 任务续传走 GetOwnDownloadLinksAsync，不要求 ShareId。
+    /// </summary>
+    public string SourceKind { get; set; } = "share";
+
     // 分享引用（续传重新取链用）；提取码加密
     public string ShareId { get; set; } = "";
     public string SharePasscode { get; set; } = "";

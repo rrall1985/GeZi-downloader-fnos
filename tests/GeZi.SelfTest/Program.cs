@@ -205,6 +205,13 @@ namespace GeZi.SelfTest
         Run("relative_dir_of", TestRelativeDirOf);
         Run("job_persistence", TestJobPersistence);
         Run("settings", TestSettings);
+        Run("share_text_splitter", TestShareTextSplitter);
+        Run("link_export_text", TestLinkExportText);
+        Run("web_log", TestWebLog);
+        Run("own_tree_expand", TestOwnTreeExpand);
+        Run("own_drive_list_filter", TestOwnDriveListFilter);
+        Run("link_fetch_fallback", TestLinkFetchFallback);
+        Run("own_job_persistence", TestOwnJobPersistence);
             }
             catch (Exception ex)
             {

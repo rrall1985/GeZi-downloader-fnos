@@ -481,3 +481,142 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
   .dl-field .input { width: 100%; }
   .titlebar-status { display: none; }
 }
+
+/* ══════ 我的网盘 ══════ */
+.account-row .btn { margin-left: auto; }
+.drive-toolbar {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 10px; flex-wrap: wrap;
+}
+.drive-toolbar label { font-size: 12px; color: var(--text-tertiary); }
+.drive-toolbar select { min-width: 220px; }
+.drive-search { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.drive-search .input { width: 220px; height: 36px; }
+.breadcrumb {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  margin-bottom: 12px; font-size: 13px;
+}
+.crumb {
+  font: inherit; font-size: 13px;
+  border: none; background: none; color: var(--primary);
+  padding: 3px 7px; border-radius: 6px; cursor: pointer;
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.crumb:hover:not(:disabled) { background: var(--primary-light); }
+.crumb.current { color: var(--text-primary); font-weight: 600; cursor: default; }
+.crumb-sep { color: var(--text-tertiary); }
+.crumb-search { color: var(--text-tertiary); font-size: 12px; margin-left: 8px; }
+.drive-item { cursor: default; }
+.drive-name {
+  font: inherit; font-size: 13px; font-weight: 600;
+  border: none; background: none; color: inherit;
+  text-align: left; padding: 0; cursor: pointer;
+}
+.drive-name:hover { color: var(--primary); text-decoration: underline; }
+.drive-enter {
+  width: 14px; height: 14px; flex: none;
+  fill: none; stroke: var(--text-tertiary); stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.drive-goto-login { margin-top: 14px; }
+.list-meta { font-size: 12px; color: var(--text-tertiary); margin-top: 10px; min-height: 16px; }
+.meta-warn { color: var(--warning); font-weight: 600; }
+.loading-text { color: var(--text-tertiary); }
+
+/* ══════ 批量分组 ══════ */
+.group-head {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 12px 0 4px;
+}
+.group-head:first-child { margin-top: 0; }
+.group-head.failed { background: var(--danger-light); border-color: transparent; }
+.group-check { display: flex; align-items: center; cursor: pointer; }
+.group-title { font-weight: 600; font-size: 13px; }
+.group-meta { font-size: 12px; color: var(--text-tertiary); }
+.group-error { font-size: 12px; color: var(--danger); }
+.group-empty { font-size: 12px; color: var(--text-tertiary); padding: 8px 12px; }
+
+/* ══════ 弹窗（宽版：直链 / 批量） ══════ */
+.modal-wide { width: min(680px, 94vw); max-height: 88vh; display: flex; flex-direction: column; }
+.batch-desc { margin: 0 0 12px; font-size: 12.5px; color: var(--text-secondary); line-height: 1.7; }
+.batch-text {
+  width: 100%; resize: vertical; min-height: 150px;
+  font-family: Consolas, "Cascadia Mono", "SF Mono", monospace;
+  font-size: 12.5px; line-height: 1.7;
+}
+.batch-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+.batch-count { flex: 1; font-size: 12px; color: var(--text-tertiary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 直链列表 */
+.links-hint {
+  font-size: 12px; color: var(--warning);
+  background: var(--warning-light);
+  border-radius: 8px; padding: 8px 12px; margin-bottom: 12px;
+}
+.links-list { overflow-y: auto; min-height: 0; }
+.link-item {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 4px; border-bottom: 1px solid var(--border);
+}
+.link-item:last-child { border-bottom: none; }
+.link-main { flex: 1; min-width: 0; }
+.link-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-name .fsize { margin-left: 8px; font-weight: 400; }
+.link-url {
+  font-family: Consolas, "Cascadia Mono", "SF Mono", monospace;
+  font-size: 11.5px; color: var(--primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  margin-top: 3px;
+}
+.link-error { font-size: 12px; color: var(--danger); margin-top: 3px; }
+.links-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border);
+}
+.links-export-label { font-size: 12px; color: var(--text-tertiary); margin-left: 6px; }
+
+/* ══════ 运行日志 ══════ */
+.logs-card { margin-top: 10px; }
+.logs-card .card-head { margin-bottom: 0; }
+.logs-card #logsBody { margin-top: 14px; }
+.logs-toolbar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.logs-toolbar label { font-size: 12px; color: var(--text-tertiary); }
+.logs-toolbar select { height: 32px; padding: 4px 10px; }
+a.btn { text-decoration: none; }
+.log-list {
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  max-height: 380px; overflow-y: auto;
+  font-family: Consolas, "Cascadia Mono", "SF Mono", monospace;
+  font-size: 12px; line-height: 1.75;
+}
+.log-line { display: flex; gap: 9px; align-items: baseline; }
+.log-time { color: var(--text-tertiary); flex: none; }
+.log-badge {
+  flex: none; min-width: 34px; text-align: center;
+  font-size: 10.5px; font-weight: 700;
+  padding: 0 6px; border-radius: 5px; line-height: 18px;
+  background: var(--primary-light); color: var(--primary);
+}
+.log-badge.warning { background: var(--warning-light); color: var(--warning); }
+.log-badge.error { background: var(--danger-light); color: var(--danger); }
+.log-badge.debug { background: var(--surface); color: var(--text-tertiary); }
+.log-cat { color: var(--text-secondary); flex: none; }
+.log-msg { color: var(--text-primary); word-break: break-all; }
+.log-empty { color: var(--text-tertiary); text-align: center; padding: 28px 12px; font-family: inherit; }
+
+@media (max-width: 760px) {
+  .drive-search { margin-left: 0; flex: 1; }
+  .drive-search .input { flex: 1; width: auto; }
+  .drive-toolbar select { flex: 1; min-width: 0; }
+  .log-time { display: none; }
+}

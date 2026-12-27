@@ -116,6 +116,7 @@
           <label for="parseAccount">使用账号</label>
           <select id="parseAccount" class="input"></select>
           <span class="account-hint">自动识别夸克 / UC / 阿里云盘 / 迅雷云盘分享</span>
+          <button id="batchImportBtn" class="btn secondary sm">批量导入</button>
         </div>
 
         <!-- 文件列表卡（原版常驻，空状态居中） -->
@@ -144,6 +145,10 @@
             <svg viewBox="0 0 24 24" class="bi"><path d="M12 3v12m-5.5-5.5L12 15l5.5-5.5M4 19h16"/></svg>
             下载全部
           </button>
+          <button id="getLinksBtn" class="btn secondary">
+            <svg viewBox="0 0 24 24" class="bi"><path d="M10 14a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 10a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
+            获取直链
+          </button>
           <div class="dl-spacer"></div>
           <div class="dl-field">
             <label for="destDir">保存到</label>
@@ -162,10 +167,57 @@
       </div>
 
       <div id="drivePanel" class="hidden">
+        <!-- 账号 + 当前目录搜索 + 刷新 -->
+        <div class="drive-toolbar">
+          <label for="driveAccount">账号</label>
+          <select id="driveAccount" class="input"></select>
+          <div class="drive-search">
+            <input id="driveSearch" class="input" type="text" placeholder="搜索当前目录…" autocomplete="off">
+            <button id="driveSearchBtn" class="btn secondary sm">搜索</button>
+            <button id="driveClearSearchBtn" class="btn ghost sm hidden">清除</button>
+          </div>
+          <button id="driveRefreshBtn" class="btn ghost sm" title="刷新当前目录">
+            <svg viewBox="0 0 24 24" class="bi"><path d="M21 12a9 9 0 11-2.64-6.36M21 3v6h-6"/></svg>
+            刷新
+          </button>
+        </div>
+        <!-- 面包屑：根目录 / 路径段，点击回退 -->
+        <div class="breadcrumb" id="driveBreadcrumb"></div>
+
         <div class="card file-card">
-          <div class="file-empty">
-            <div class="file-empty-title">Web 版暂不支持浏览「我的网盘」</div>
-            <div class="file-empty-sub">请在「分享链接」里粘贴分享链接解析下载；账号在「登录」页管理</div>
+          <div class="card-head">
+            <h2 id="driveTitle">我的网盘</h2>
+            <label class="check-all">
+              <input type="checkbox" id="driveSelectAll"> 全选
+            </label>
+          </div>
+          <div class="file-list" id="driveFileList"></div>
+          <div class="list-meta" id="driveMeta"></div>
+        </div>
+
+        <!-- 底部操作条：与分享页同款，保存到 / 性能模式共享状态 -->
+        <div class="dl-bar">
+          <button id="driveDownloadBtn" class="btn solid">
+            <svg viewBox="0 0 24 24" class="bi"><path d="M12 3v12m-5.5-5.5L12 15l5.5-5.5M4 19h16"/></svg>
+            下载选中
+          </button>
+          <button id="driveLinksBtn" class="btn secondary">
+            <svg viewBox="0 0 24 24" class="bi"><path d="M10 14a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 10a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
+            获取直链
+          </button>
+          <div class="dl-spacer"></div>
+          <div class="dl-field">
+            <label for="driveDestDir">保存到</label>
+            <input id="driveDestDir" class="input" type="text" placeholder="downloads（NAS 下载目录）" autocomplete="off">
+          </div>
+          <div class="dl-field">
+            <label>性能模式</label>
+            <div class="seg" id="driveSpeedMode">
+              <button data-chunk="" class="seg-item active">自动</button>
+              <button data-chunk="512" class="seg-item">标准</button>
+              <button data-chunk="1024" class="seg-item">输出</button>
+              <button data-chunk="3000" class="seg-item">超载</button>
+            </div>
           </div>
         </div>
       </div>
@@ -309,6 +361,39 @@
       <div class="form-actions">
         <button id="saveSettingsBtn" class="btn solid">保存设置</button>
       </div>
+
+      <!-- 运行日志（排查问题用：级别过滤 / 增量自动刷新 / 诊断包） -->
+      <div class="card settings-card logs-card">
+        <div class="card-head">
+          <h2 class="settings-title">
+            <svg viewBox="0 0 24 24" class="title-icon"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+            运行日志
+          </h2>
+          <div class="head-actions">
+            <a id="diagBtn" class="btn secondary sm" href="api/diagnostics" download>导出诊断包</a>
+            <button id="logsToggleBtn" class="btn ghost sm">展开</button>
+          </div>
+        </div>
+        <div id="logsBody" class="hidden">
+          <div class="logs-toolbar">
+            <label for="logLevel">级别</label>
+            <select id="logLevel" class="input">
+              <option value="">全部级别</option>
+              <option value="Debug">调试</option>
+              <option value="Information">信息</option>
+              <option value="Warning">警告</option>
+              <option value="Error">错误</option>
+            </select>
+            <label class="check-all"><input type="checkbox" id="logAutoRefresh"> 自动刷新（3 秒）</label>
+            <div class="dl-spacer"></div>
+            <button id="logRefreshBtn" class="btn ghost sm">刷新</button>
+            <button id="logCopyBtn" class="btn ghost sm">复制日志</button>
+            <button id="logClearBtn" class="btn danger sm">清空</button>
+          </div>
+          <div class="log-list" id="logList"></div>
+          <div class="list-meta" id="logMeta"></div>
+        </div>
+      </div>
     </section>
 
     <!-- ── 登录 ── -->
@@ -419,6 +504,44 @@
       </div>
     </section>
   </main>
+</div>
+
+<!-- ══════ 获取直链弹窗 ══════ -->
+<div class="modal-mask hidden" id="linksModal">
+  <div class="modal modal-wide">
+    <div class="modal-head">
+      <h2 id="linksTitle">直链</h2>
+      <button class="modal-close" id="closeLinksBtn" title="关闭">×</button>
+    </div>
+    <div class="links-hint" id="linksHint"></div>
+    <div class="links-list" id="linksList"></div>
+    <div class="links-actions">
+      <button id="copyAllLinksBtn" class="btn solid sm">复制全部直链</button>
+      <span class="links-export-label">导出</span>
+      <button class="btn secondary sm" data-export="txt">纯直链 txt</button>
+      <button class="btn secondary sm" data-export="urls">链接列表</button>
+      <button class="btn secondary sm" data-export="curl">curl 脚本</button>
+      <button class="btn secondary sm" data-export="aria2">aria2 输入文件</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════ 批量导入弹窗 ══════ -->
+<div class="modal-mask hidden" id="batchModal">
+  <div class="modal modal-wide">
+    <div class="modal-head">
+      <h2>批量导入分享链接</h2>
+      <button class="modal-close" id="closeBatchBtn" title="关闭">×</button>
+    </div>
+    <p class="batch-desc">每行一个分享链接（可混排夸克 / UC / 阿里云盘 / 迅雷云盘，提取码写在链接后面即可），解析后按分享分组展示，勾选文件即可批量下载或获取直链。</p>
+    <textarea id="batchText" class="input batch-text" rows="9" spellcheck="false"
+      placeholder="https://pan.quark.cn/s/xxxx 提取码: abcd&#10;https://www.alipan.com/s/yyyy&#10;…"></textarea>
+    <div class="batch-foot">
+      <span class="batch-count" id="batchCount"></span>
+      <button id="cancelBatchBtn" class="btn ghost">取消</button>
+      <button id="startBatchBtn" class="btn solid">开始解析</button>
+    </div>
+  </div>
 </div>
 
 <!-- ══════ 扫码登录弹窗 ══════ -->

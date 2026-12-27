@@ -37,6 +37,8 @@ public sealed class DownloadJob
     public long FinishedAt { get; set; }
 
     // 持久化/恢复所需（不含凭据与直链）
+    /// <summary>来源："share" 分享下载 / "own" 我的网盘（续传取链方式不同）。</summary>
+    internal string SourceKind = "share";
     internal string RelativePath = "";
     internal string ShareId = "";
     internal string SharePasscode = "";
@@ -74,11 +76,12 @@ public sealed class DownloadJob
         createdAt = CreatedAt,
         finishedAt = FinishedAt,
         relativePath = RelativePath,
+        sourceKind = SourceKind,
         resumable = Status is "pending" or "paused" or "error",
     };
 }
 
-public sealed class DownloadManager
+public sealed partial class DownloadManager
 {
     private readonly ConcurrentDictionary<string, DownloadJob> _jobs = new();
     private readonly GeZiState _state;
@@ -141,6 +144,7 @@ public sealed class DownloadManager
                 CreatedAt = pj.CreatedAt,
                 FinishedAt = pj.FinishedAt,
                 AccountId = pj.AccountId,
+                SourceKind = pj.SourceKind == "own" ? "own" : "share",
                 RelativePath = pj.RelativePath ?? "",
                 ShareId = pj.ShareId ?? "",
                 SharePasscode = pj.PlainPasscode(),
@@ -158,6 +162,12 @@ public sealed class DownloadManager
                 job.Phase = status == "pending" ? "服务重启中断，等待续传" : "已暂停 · 可继续";
                 if (_state.FindAccount(job.AccountId) == null)
                     job.Error = "原账号已删除，无法续传（可删除此任务）";
+                else if (job.SourceKind == "own")
+                {
+                    // 我的网盘任务凭 FileFid 重新取链，不要求 ShareId
+                    if (string.IsNullOrEmpty(job.FileFid))
+                        job.Error = "缺少文件信息，无法续传（可删除此任务）";
+                }
                 else if (string.IsNullOrEmpty(job.ShareId) || string.IsNullOrEmpty(job.FileFid))
                     job.Error = "缺少分享信息，无法续传（可删除此任务）";
             }
@@ -195,6 +205,7 @@ public sealed class DownloadManager
                 Name = job.Name,
                 PanKind = job.PanKind,
                 AccountId = job.AccountId ?? "",
+                SourceKind = job.SourceKind == "own" ? "own" : "share",
                 DestDir = job.DestDir ?? "",
                 RelativePath = job.RelativePath ?? "",
                 Size = job.Size,
@@ -333,6 +344,47 @@ public sealed class DownloadManager
         if (!string.IsNullOrWhiteSpace(passcode))
             shareRef.Passcode = passcode.Trim();
 
+        var outcome = await ParseShareRefAsync(shareRef, account, recursive)
+            .ConfigureAwait(false);
+        return new
+        {
+            share = ShareDto(shareRef),
+            entries = outcome.Entries,
+            recursive,
+            truncated = outcome.Truncated,
+            truncateReason = outcome.TruncateReason,
+            errors = outcome.Errors,
+        };
+    }
+
+    internal static object ShareDto(PanShareRef shareRef) => new
+    {
+        kind = shareRef.Kind.ToString(),
+        kindName = PanUrlParser.DisplayNameOf(shareRef.Kind),
+        shareId = shareRef.ShareId,
+        passcode = shareRef.Passcode,
+        startFid = shareRef.StartFid,
+        rawUrl = shareRef.RawUrl,
+    };
+
+    /// <summary>一次分享解析的结果（单条与批量解析共用）。</summary>
+    internal sealed class ShareParseOutcome
+    {
+        public List<object> Entries = new();
+        public int FileCount;
+        public bool Truncated;
+        public string TruncateReason = "";
+        public List<object> Errors = new();
+    }
+
+    /// <summary>
+    /// 按已识别的 PanShareRef + 账号递归解析（批量导入复用）。
+    /// account 可为 null（provider 未登录时抛中文错误）；凭据续期回写在此完成。
+    /// 日志只记网盘/条目数，不记 shareId/提取码。
+    /// </summary>
+    internal async Task<ShareParseOutcome> ParseShareRefAsync(
+        PanShareRef shareRef, AccountRecord account, bool recursive = true)
+    {
         var provider = CreateProvider(shareRef.Kind, account, out var unsubscribe);
         try
         {
@@ -340,19 +392,18 @@ public sealed class DownloadManager
                 throw new InvalidOperationException($"尚未登录 {provider.DisplayName}，请先在「账号管理」中添加登录凭据");
 
             string rootFid = shareRef.StartFid ?? "0";
-            List<object> entries;
-            bool truncated = false;
-            string truncateReason = "";
-            var errors = new List<object>();
+            var outcome = new ShareParseOutcome();
 
             if (recursive)
             {
                 var tree = await ShareTreeExpander.ExpandAsync(provider, shareRef, rootFid)
                     .ConfigureAwait(false);
-                truncated = tree.Truncated;
-                truncateReason = tree.TruncateReason;
-                entries = tree.Entries.Select(t => EntryDto(t.Entry, t.RelativePath, t.Depth)).ToList();
-                errors = tree.Errors.Select(e => (object)new
+                outcome.Truncated = tree.Truncated;
+                outcome.TruncateReason = tree.TruncateReason;
+                outcome.Entries = tree.Entries
+                    .Select(t => EntryDto(t.Entry, t.RelativePath, t.Depth)).ToList();
+                outcome.FileCount = tree.Entries.Count(t => !t.Entry.IsDir);
+                outcome.Errors = tree.Errors.Select(e => (object)new
                 {
                     relativePath = e.RelativePath,
                     error = e.Error,
@@ -361,26 +412,19 @@ public sealed class DownloadManager
             else
             {
                 var flat = await provider.ListShareAsync(shareRef, rootFid).ConfigureAwait(false);
-                entries = flat.Select(e => EntryDto(e, e.Name, 0)).ToList();
+                outcome.Entries = flat.Select(e => EntryDto(e, e.Name, 0)).ToList();
+                outcome.FileCount = flat.Count(e => !e.IsDir);
             }
 
-            return new
-            {
-                share = new
-                {
-                    kind = shareRef.Kind.ToString(),
-                    kindName = PanUrlParser.DisplayNameOf(shareRef.Kind),
-                    shareId = shareRef.ShareId,
-                    passcode = shareRef.Passcode,
-                    startFid = shareRef.StartFid,
-                    rawUrl = shareRef.RawUrl,
-                },
-                entries,
-                recursive,
-                truncated,
-                truncateReason,
-                errors,
-            };
+            WebLog.Instance.Info("share",
+                $"解析分享完成 kind={shareRef.Kind} entries={outcome.Entries.Count} files={outcome.FileCount} truncated={outcome.Truncated}");
+            return outcome;
+        }
+        catch (Exception ex)
+        {
+            WebLog.Instance.Warn("share",
+                $"解析分享失败 kind={shareRef.Kind} error={ex.Message}");
+            throw;
         }
         finally
         {
@@ -392,7 +436,7 @@ public sealed class DownloadManager
         }
     }
 
-    private static object EntryDto(PanFileEntry e, string relativePath, int depth) => new
+    internal static object EntryDto(PanFileEntry e, string relativePath, int depth) => new
     {
         fid = e.Fid,
         name = e.Name,
@@ -404,14 +448,52 @@ public sealed class DownloadManager
         depth,
     };
 
-    public async Task<List<object>> StartDownloadsAsync(
+    /// <summary>分享下载建任务（行为与抽取公共核心前一致）。</summary>
+    public Task<List<object>> StartDownloadsAsync(
         PanShareRef shareRef,
         List<PanFileEntry> files,
         AccountRecord account,
         string relativeDir,
         int? chunkCountOverride)
     {
-        if (shareRef == null || files == null || files.Count == 0)
+        if (shareRef == null)
+            throw new ArgumentException("没有选中的文件");
+        return StartDownloadsCoreAsync(
+            shareRef.Kind, "share", shareRef, files, account, relativeDir,
+            chunkCountOverride,
+            (provider, fs) => provider.GetShareDownloadLinksAsync(shareRef, fs));
+    }
+
+    /// <summary>我的网盘下载建任务：走 GetOwnDownloadLinksAsync，其余与分享共用。</summary>
+    public Task<List<object>> StartOwnDownloadsAsync(
+        List<PanFileEntry> files,
+        AccountRecord account,
+        string relativeDir,
+        int? chunkCountOverride)
+    {
+        if (account == null)
+            throw new InvalidOperationException("请先选择一个已登录账号");
+        return StartDownloadsCoreAsync(
+            account.Kind, "own", null, files, account, relativeDir,
+            chunkCountOverride,
+            (provider, fs) => provider.GetOwnDownloadLinksAsync(fs));
+    }
+
+    /// <summary>
+    /// 建任务公共核心：取链（fetchLinks 区分分享/自有）→ 保持目录结构落盘 →
+    /// 闸门排队 → 凭据续期回写。shareRef 仅分享来源非空（own 任务不存分享引用）。
+    /// </summary>
+    private async Task<List<object>> StartDownloadsCoreAsync(
+        PanKind kind,
+        string sourceKind,
+        PanShareRef shareRef,
+        List<PanFileEntry> files,
+        AccountRecord account,
+        string relativeDir,
+        int? chunkCountOverride,
+        Func<IPanProvider, List<PanFileEntry>, Task<IReadOnlyList<DownloadLink>>> fetchLinks)
+    {
+        if (files == null || files.Count == 0)
             throw new ArgumentException("没有选中的文件");
         if (account == null)
             throw new InvalidOperationException("请先选择一个已登录账号");
@@ -419,7 +501,7 @@ public sealed class DownloadManager
         if (string.IsNullOrWhiteSpace(relativeDir))
             relativeDir = Settings.DownloadSubdir;
         string destDir = ResolveDownloadPath(relativeDir);
-        var provider = CreateProvider(shareRef.Kind, account, out var unsubscribe);
+        var provider = CreateProvider(kind, account, out var unsubscribe);
         if (!provider.IsLoggedIn)
         {
             unsubscribe();
@@ -430,7 +512,7 @@ public sealed class DownloadManager
         IReadOnlyList<DownloadLink> links;
         try
         {
-            links = await provider.GetShareDownloadLinksAsync(shareRef, files).ConfigureAwait(false);
+            links = await fetchLinks(provider, files).ConfigureAwait(false);
         }
         catch
         {
@@ -499,17 +581,18 @@ public sealed class DownloadManager
             {
                 Id = id,
                 Name = safeName,
-                PanKind = shareRef.Kind.ToString(),
+                PanKind = kind.ToString(),
                 DestDir = jobDestDisplay,
                 Size = link.Size,
                 Status = "queued",
                 Provider = provider,
                 AccountId = account.Id,
                 Cts = new CancellationTokenSource(),
+                SourceKind = sourceKind,
                 RelativePath = relPath ?? "",
-                ShareId = shareRef.ShareId ?? "",
-                SharePasscode = shareRef.Passcode ?? "",
-                ShareStartFid = shareRef.StartFid ?? "0",
+                ShareId = shareRef?.ShareId ?? "",
+                SharePasscode = shareRef?.Passcode ?? "",
+                ShareStartFid = shareRef?.StartFid ?? "0",
                 FileFid = link.Fid ?? srcFile?.Fid ?? "",
                 FileToken = srcFile?.Token ?? "",
                 FileMd5 = link.Md5 ?? srcFile?.Md5 ?? "",
@@ -517,7 +600,7 @@ public sealed class DownloadManager
             if (!string.IsNullOrEmpty(link.StoredId))
                 job.StoredIds.Add(link.StoredId);
 
-            int chunks = ResolveChunkCount(shareRef.Kind, link.Size, chunkCountOverride);
+            int chunks = ResolveChunkCount(kind, link.Size, chunkCountOverride);
             job.ChunkCount = chunks;
             _jobs[id] = job;
             PersistJob(job, force: true);
@@ -547,6 +630,8 @@ public sealed class DownloadManager
                 };
             }
         }
+        WebLog.Instance.Info("download",
+            $"建任务 source={sourceKind} kind={kind} files={files.Count} created={created.Count} account={account.Id}");
         return created;
     }
 
@@ -634,6 +719,15 @@ public sealed class DownloadManager
                 job.Error = "";
             }
             PersistJob(job, force: true);
+            if (job.Status == "completed")
+                WebLog.Instance.Info("download",
+                    $"任务完成 id={job.Id} kind={job.PanKind} source={job.SourceKind} size={job.Size}");
+            else if (job.Status == "error")
+                WebLog.Instance.Warn("download",
+                    $"任务失败 id={job.Id} kind={job.PanKind} source={job.SourceKind} error={job.Error}");
+            else if (job.Status == "cancelled")
+                WebLog.Instance.Info("download",
+                    $"任务取消 id={job.Id} kind={job.PanKind} source={job.SourceKind}");
         };
         job.Config = cfg;
         job.Download = dl;
@@ -726,7 +820,8 @@ public sealed class DownloadManager
 
     /// <summary>
     /// 继续任务：在跑的暂停任务直接引擎 Resume；重启恢复的待续传/失败任务
-    /// 凭分享引用重新取链后以同一任务 id 续传（.geziresume 断点接续）。
+    /// 重新取链后以同一任务 id 续传（.geziresume 断点接续）：
+    /// 分享任务凭分享引用取链，我的网盘任务（SourceKind=own）凭 FileFid 取链。
     /// 返回 (ok, error)，error 可直接展示。
     /// </summary>
     public async Task<(bool ok, string error)> ResumeJobAsync(string id)
@@ -754,9 +849,11 @@ public sealed class DownloadManager
             PersistJob(job, force: true);
             return (false, job.Error);
         }
-        if (string.IsNullOrEmpty(job.ShareId) || string.IsNullOrEmpty(job.FileFid))
+        bool isOwn = job.SourceKind == "own";
+        if (isOwn ? string.IsNullOrEmpty(job.FileFid)
+                  : string.IsNullOrEmpty(job.ShareId) || string.IsNullOrEmpty(job.FileFid))
         {
-            job.Error = "缺少分享信息，无法续传";
+            job.Error = isOwn ? "缺少文件信息，无法续传" : "缺少分享信息，无法续传";
             PersistJob(job, force: true);
             return (false, job.Error);
         }
@@ -791,8 +888,11 @@ public sealed class DownloadManager
                 PersistJob(job, force: true);
                 return (false, job.Error);
             }
-            var links = await provider.GetShareDownloadLinksAsync(
-                shareRef, new List<PanFileEntry> { entry }).ConfigureAwait(false);
+            var links = isOwn
+                ? await provider.GetOwnDownloadLinksAsync(
+                    new List<PanFileEntry> { entry }).ConfigureAwait(false)
+                : await provider.GetShareDownloadLinksAsync(
+                    shareRef, new List<PanFileEntry> { entry }).ConfigureAwait(false);
             PersistCredential(account.Id, provider);
             var link = links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
             if (link == null)
@@ -800,7 +900,9 @@ public sealed class DownloadManager
                 unsubscribe();
                 provider.Dispose();
                 job.Status = "error";
-                job.Error = "分享已失效或文件不存在，无法续传";
+                job.Error = isOwn
+                    ? "文件已不存在或无法取链，无法续传"
+                    : "分享已失效或文件不存在，无法续传";
                 job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 PersistJob(job, force: true);
                 return (false, job.Error);

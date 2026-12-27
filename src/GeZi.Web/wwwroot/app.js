@@ -49,6 +49,28 @@ let currentEntries = [];
 let qrPollTimer = null;
 let tipIdx = 0;
 
+/* 分享页：单链接 / 批量两种结果形态共用文件列表与底部操作条 */
+let shareMode = 'single';       // 'single' | 'batch'
+let parseAccountId = '';        // 单链接解析时实际使用的账号
+let batchGroups = null;         // parse-batch 的 results（按分享分组）
+
+/* 我的网盘 */
+let driveAccountId = '';
+let drivePath = [{ fid: '', name: '根目录' }]; // 面包屑，末项为当前目录
+let driveEntries = [];
+let driveKeyword = '';
+let driveLoaded = false;        // 是否已成功加载过（切到网盘页时懒加载）
+let driveLoading = false;
+
+/* 直链弹窗当前结果（供复制 / 导出） */
+let currentLinks = { items: [], expiresHint: '' };
+
+/* 运行日志 */
+let logEntries = [];
+let logLastSeq = 0;
+let logLoaded = false;
+let logTimer = null;
+
 /* ── 工具 ── */
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c =>
@@ -100,16 +122,87 @@ if (DEMO) {
     { id: 't2', name: '演唱会现场.flac', status: 'completed', size: 891289600, downloaded: 891289600, speed: 0, percent: 100 },
     { id: 't3', name: '设计素材包.zip', status: 'paused', size: 2147483648, downloaded: 644245094, speed: 0, percent: 30, phase: '已暂停 · 可继续' },
   ];
+  const mockFiles = (prefix) => [
+    { name: '4K纪录片合集.part01.rar', size: 5368709120 },
+    { name: '4K纪录片合集.part02.rar', size: 5368709120 },
+    { name: '演唱会现场.flac', size: 891289600 },
+    { name: '设计素材包.zip', size: 2147483648 },
+    { name: '说明文档.pdf', size: 1048576 },
+  ].map((e, i) => ({
+    fid: prefix + i, ...e, isDir: false, relativePath: e.name, depth: 0,
+  }));
   const mockParse = () => ({
-    share: { kind: 'Quark', kindName: '夸克网盘', shareId: 'demo' },
-    entries: [
-      { name: '4K纪录片合集.part01.rar', size: 5368709120 },
-      { name: '4K纪录片合集.part02.rar', size: 5368709120 },
-      { name: '演唱会现场.flac', size: 891289600 },
-      { name: '设计素材包.zip', size: 2147483648 },
-      { name: '说明文档.pdf', size: 1048576 },
-    ].map((e, i) => ({ fid: 'f' + i, ...e })),
+    share: { kind: 'Quark', kindName: '夸克网盘', shareId: 'demo', passcode: '', startFid: '', rawUrl: '' },
+    entries: mockFiles('f'),
+    truncated: false, errors: [],
   });
+  /* 我的网盘演示目录树：parentId -> entries */
+  const mockDriveTree = {
+    '': [
+      { fid: 'd-movie', name: '电影', isDir: true, size: 0 },
+      { fid: 'd-music', name: '音乐收藏', isDir: true, size: 0 },
+      { fid: 'd-doc', name: '工作文档', isDir: true, size: 0 },
+      { fid: 'f-iso', name: 'fnOS-1.1.8.iso', isDir: false, size: 3758096384 },
+      { fid: 'f-book', name: '三体全集.epub', isDir: false, size: 5242880 },
+      { fid: 'f-photo', name: '旅行照片备份.zip', isDir: false, size: 1288490188 },
+    ],
+    'd-movie': [
+      { fid: 'd-movie-4k', name: '4K原盘', isDir: true, size: 0 },
+      { fid: 'f-m1', name: '流浪地球2.mkv', isDir: false, size: 16106127360 },
+      { fid: 'f-m2', name: '深海.mkv', isDir: false, size: 7516192768 },
+    ],
+    'd-movie-4k': [
+      { fid: 'f-m3', name: '奥本海默.2160p.mkv', isDir: false, size: 48318382080 },
+      { fid: 'f-m4', name: '沙丘2.2160p.mkv', isDir: false, size: 42949672960 },
+    ],
+    'd-music': [
+      { fid: 'f-s1', name: '演唱会现场.flac', isDir: false, size: 891289600 },
+      { fid: 'f-s2', name: '无损精选集.zip', isDir: false, size: 2147483648 },
+    ],
+    'd-doc': [
+      { fid: 'f-d1', name: '季度汇报.pptx', isDir: false, size: 15728640 },
+      { fid: 'f-d2', name: '合同扫描件.pdf', isDir: false, size: 3145728 },
+    ],
+  };
+  const mockDriveEntry = (e) => ({
+    ...e, token: '', md5: '', relativePath: e.name, depth: 0,
+  });
+  const mockExpand = (picked) => {
+    const out = [];
+    const walk = (e, prefix) => {
+      if (!e.isDir) { out.push({ ...e, relativePath: prefix + e.name }); return; }
+      (mockDriveTree[e.fid] || []).forEach(c => walk(c, prefix + e.name + '/'));
+    };
+    (picked || []).forEach(e => walk(e, ''));
+    return out;
+  };
+  const mockSplit = (text) => {
+    const urls = String(text || '').match(/https?:\/\/[^\s，。；]+/g) || [];
+    const kinds = [['Quark', '夸克网盘'], ['Aliyun', '阿里云盘'], ['Uc', 'UC 网盘'], ['Xunlei', '迅雷云盘']];
+    return {
+      count: urls.length,
+      items: urls.map((u, i) => ({
+        kind: kinds[i % kinds.length][0], kindName: kinds[i % kinds.length][1],
+        shareId: 'demo' + (i + 1), hasPasscode: /提取码|密码|pwd=/.test(text),
+      })),
+    };
+  };
+  let mockLogSeq = 0;
+  let mockLogs = [];
+  const mockLog = (level, category, message) => ({
+    seq: ++mockLogSeq, at: new Date(Date.now() - (30 - mockLogSeq) * 47000).toISOString(),
+    level, category, message,
+  });
+  mockLogs = [
+    mockLog('Information', 'Startup', 'GeZi Web 服务已启动，监听网关 socket'),
+    mockLog('Information', 'Accounts', '已加载 2 个网盘账号（夸克 / 阿里云盘）'),
+    mockLog('Debug', 'Tls', 'OpenSSL 3.5.7 可用，TLS 指纹校验通过'),
+    mockLog('Information', 'Share', '分享解析成功：夸克网盘，共 5 个文件'),
+    mockLog('Warning', 'Download', '直链被服务端限流，退避 30 秒后自动重试'),
+    mockLog('Information', 'Download', '任务完成：演唱会现场.flac（850 MB）'),
+    mockLog('Error', 'Download', '任务失败：设计素材包.zip（直链过期，已自动重新解析）'),
+    mockLog('Information', 'Drive', '我的网盘目录加载完成：根目录共 6 项'),
+  ];
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
@@ -134,6 +227,67 @@ if (DEMO) {
           completionNotify: 'island', historyLimit: 200 };
     if (path === 'share/parse') return mockParse();
     if (path === 'download') { island('演示模式：任务已模拟创建', 'success'); return [{}]; }
+    const body = opts.body ? JSON.parse(opts.body) : {};
+    if (path === 'drive/list') {
+      let entries = (mockDriveTree[body.parentId || ''] || []).map(mockDriveEntry);
+      if (body.keyword) entries = entries.filter(e => e.name.includes(body.keyword));
+      const acc = mockAccounts.find(a => a.id === body.accountId) || mockAccounts[0];
+      return {
+        accountId: acc.id, kind: acc.kind, kindName: acc.kindName,
+        parentId: body.parentId || '', total: entries.length,
+        truncated: false, entries,
+      };
+    }
+    if (path === 'drive/expand')
+      return { entries: mockExpand(body.entries), truncated: false, truncateReason: '', errors: [] };
+    if (path === 'drive/download')
+      return (body.files || []).map(f => ({ id: 'demo-' + f.fid, name: f.name }));
+    if (path === 'links') {
+      const items = (body.files || []).map((f, i) => ({
+        fid: f.fid, name: f.name, size: f.size, relativePath: f.relativePath || f.name,
+        url: 'https://cdn-demo.example.com/dl/' + encodeURIComponent(f.name)
+          + '?token=demo' + i + '&expires=1893456000',
+        error: null,
+      }));
+      return {
+        items, okCount: items.length, failCount: 0,
+        expiresHint: '直链通常数小时内有效，过期后请重新获取；请勿公开分享直链。',
+      };
+    }
+    if (path === 'share/split') return mockSplit(body.text);
+    if (path === 'share/parse-batch') {
+      const split = mockSplit(body.text);
+      const results = split.items.map((s, i) => i === 2
+        ? { index: i, kind: s.kind, kindName: s.kindName, shareId: s.shareId,
+            ok: false, error: '分享已失效或提取码不正确', accountId: '', share: null,
+            entries: [], truncated: false, truncateReason: '', errors: [] }
+        : { index: i, kind: s.kind, kindName: s.kindName, shareId: s.shareId,
+            ok: true, error: null, accountId: 'a1',
+            share: { kind: s.kind, kindName: s.kindName, shareId: s.shareId, passcode: '', startFid: '', rawUrl: '' },
+            entries: [
+              { fid: 'g' + i + '-dir', name: '合集文件夹', size: 0, isDir: true, relativePath: '合集文件夹', depth: 0 },
+              ...mockFiles('g' + i + '-').slice(0, 3).map(e => ({
+                ...e, relativePath: '合集文件夹/' + e.name, depth: 1,
+              })),
+            ],
+            truncated: false, truncateReason: '', errors: [] });
+      const ok = results.filter(r => r.ok);
+      return {
+        results, okCount: ok.length, failCount: results.length - ok.length,
+        totalFiles: ok.reduce((n, r) => n + r.entries.filter(e => !e.isDir).length, 0),
+      };
+    }
+    if (path.startsWith('logs?')) {
+      const q = new URLSearchParams(path.slice('logs?'.length));
+      const after = Number(q.get('after') || 0);
+      const level = q.get('level') || '';
+      if (after > 0 && after >= mockLogSeq)
+        mockLogs.push(mockLog('Information', 'Heartbeat', '服务运行正常，1 个任务下载中'));
+      const entries = mockLogs.filter(e =>
+        e.seq > after && (!level || e.level === level));
+      return { entries, lastSeq: mockLogSeq, total: mockLogs.length };
+    }
+    if (path === 'logs/clear') { mockLogs = []; return {}; }
     if (path === 'qr/start') return { ok: false, error: '演示模式不支持扫码' };
     if (opts.method === 'DELETE') { mockAccounts.length = 0; return {}; }
     return {};
@@ -161,14 +315,15 @@ $$('#themeSeg .seg-item').forEach(b => b.onclick = () => {
 });
 
 /* ── 侧栏视图切换 ── */
-$$('.nav-item').forEach(btn => btn.onclick = () => {
-  $$('.nav-item').forEach(b => b.classList.toggle('active', b === btn));
+function switchView(name) {
+  $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   $$('.view').forEach(v => v.classList.add('hidden'));
-  $('view-' + btn.dataset.view).classList.remove('hidden');
-  if (btn.dataset.view === 'tasks') loadTasks();
-  if (btn.dataset.view === 'accounts') refreshAccountsView();
-  if (btn.dataset.view === 'settings') loadSettings();
-});
+  $('view-' + name).classList.remove('hidden');
+  if (name === 'tasks') loadTasks();
+  if (name === 'accounts') refreshAccountsView();
+  if (name === 'settings') loadSettings();
+}
+$$('.nav-item').forEach(btn => btn.onclick = () => switchView(btn.dataset.view));
 
 /* ── 小贴士（12 秒轮换） ── */
 function showTip() {
@@ -252,6 +407,27 @@ function refreshAccountsView() {
   if (!accounts.length) sel.innerHTML = '<option value="">—— 请先添加账号 ——</option>';
   else if (accounts.some(a => a.id === old)) sel.value = old;
   else sel.selectedIndex = 0;
+  // 我的网盘账号选择（默认第一个，切换重载；账号被删时回退到第一个）
+  const dsel = $('driveAccount');
+  dsel.innerHTML = accounts.map(a =>
+    `<option value="${esc(a.id)}">${esc(a.kindName || PAN_NAME[a.kind] || a.kind)} · ${esc(a.label)}</option>`).join('');
+  if (!accounts.length) {
+    dsel.innerHTML = '<option value="">—— 请先添加账号 ——</option>';
+    driveAccountId = '';
+    driveLoaded = false;
+    renderDriveEmpty();
+  } else if (accounts.some(a => a.id === driveAccountId)) {
+    dsel.value = driveAccountId;
+  } else {
+    driveAccountId = accounts[0].id;
+    dsel.value = driveAccountId;
+    drivePath = [{ fid: '', name: '根目录' }];
+    driveKeyword = '';
+    $('driveSearch').value = '';
+    driveLoaded = false;
+    if (!$('drivePanel').classList.contains('hidden')) loadDrive();
+    else renderDriveBreadcrumb();
+  }
 }
 
 function renderCredFields() {
@@ -294,6 +470,9 @@ async function parseShare() {
       passcode: $('passcode').value.trim(),
       accountId: $('parseAccount').value,
     });
+    shareMode = 'single';
+    batchGroups = null;
+    parseAccountId = $('parseAccount').value;
     currentShare = res.share;
     // 递归解析结果是先序扁平列表（含目录项）：目录行只展示层级不可勾选，
     // 文件行按 depth 缩进、显示相对路径，勾选后按相对路径保持目录结构落盘
@@ -319,6 +498,7 @@ async function parseShare() {
         <span class="fsize">${fmtSize(e.size)}</span>
       </label>`;
     }).join('');
+    $('selectAll').checked = true;
     $('parseResult').classList.remove('hidden');
     if (res.truncated) island(`解析已截断：${res.truncateReason || '条目过多'}`, 'error');
     else if (res.errors && res.errors.length)
@@ -335,33 +515,76 @@ $('selectAll').onchange = (e) => {
   $('fileList').querySelectorAll('input[type=checkbox]').forEach(c => c.checked = e.target.checked);
 };
 
-/* ── 性能模式（三档 + 自动，持久化） ── */
+/* ── 性能模式（三档 + 自动，持久化；分享页与我的网盘共享同一状态） ── */
 let chunkCount = localStorage.getItem('gezi-chunk') ?? '';
-$$('#speedMode .seg-item').forEach(b => {
+function chunkVal() { return chunkCount ? Number(chunkCount) : null; }
+$$('#speedMode .seg-item, #driveSpeedMode .seg-item').forEach(b => {
   b.classList.toggle('active', b.dataset.chunk === chunkCount);
   b.onclick = () => {
     chunkCount = b.dataset.chunk;
     localStorage.setItem('gezi-chunk', chunkCount);
-    $$('#speedMode .seg-item').forEach(x => x.classList.toggle('active', x === b));
+    $$('#speedMode .seg-item, #driveSpeedMode .seg-item')
+      .forEach(x => x.classList.toggle('active', x.dataset.chunk === chunkCount));
   };
 });
+/* 保存到：两个面板的输入框互相同步 */
+$('destDir').addEventListener('input', e => { $('driveDestDir').value = e.target.value; });
+$('driveDestDir').addEventListener('input', e => { $('destDir').value = e.target.value; });
 
 /* ── 下载 ── */
+/* 分享页当前勾选：单链接返回 [{share, accountId, files}] 一组，
+   批量返回按分享分组的多组（各自 share + accountId 分别调 api/download） */
+function pickedShareGroups() {
+  const boxes = [...$('fileList').querySelectorAll('input[type=checkbox][data-i]:checked')];
+  if (shareMode === 'batch' && batchGroups) {
+    const byGroup = new Map();
+    for (const c of boxes) {
+      const g = batchGroups[Number(c.dataset.g)];
+      if (!g || !g.ok) continue;
+      if (!byGroup.has(g)) byGroup.set(g, []);
+      byGroup.get(g).push(g.entries[Number(c.dataset.i)]);
+    }
+    return [...byGroup.entries()].map(([g, files]) => ({
+      share: g.share, accountId: g.accountId || $('parseAccount').value, files,
+    }));
+  }
+  return [{
+    share: currentShare,
+    accountId: parseAccountId || $('parseAccount').value,
+    files: boxes.map(c => currentEntries[Number(c.dataset.i)]),
+  }];
+}
 async function startDownload() {
-  const picked = [...$('fileList').querySelectorAll('input[type=checkbox]:checked')]
-    .map(c => currentEntries[Number(c.dataset.i)]);
-  if (!picked.length) return island('请先勾选文件', 'error');
+  const groups = pickedShareGroups().filter(g => g.files.length);
+  const total = groups.reduce((n, g) => n + g.files.length, 0);
+  if (!total) return island('请先勾选文件', 'error');
+  if (shareMode === 'single' && !currentShare)
+    return island('请先解析分享链接', 'error');
+  const btn = $('startDownloadBtn');
+  btn.disabled = true;
+  let created = 0;
+  const failures = [];
   try {
-    const jobs = await post('download', {
-      accountId: $('parseAccount').value,
-      share: currentShare,
-      files: picked,
-      destDir: $('destDir').value.trim(),
-      chunkCount: chunkCount ? Number(chunkCount) : null,
-    });
-    island(`已创建 ${Array.isArray(jobs) ? jobs.length : picked.length} 个下载任务`, 'success');
-    await loadTasks();
-  } catch (e) { island(e.message, 'error'); }
+    for (const g of groups) {
+      try {
+        const jobs = await post('download', {
+          accountId: g.accountId,
+          share: g.share,
+          files: g.files,
+          destDir: $('destDir').value.trim(),
+          chunkCount: chunkVal(),
+        });
+        created += Array.isArray(jobs) ? jobs.length : g.files.length;
+      } catch (e) { failures.push(e.message); }
+    }
+    if (created && !failures.length)
+      island(`已创建 ${created} 个下载任务`, 'success');
+    else if (created)
+      island(`已创建 ${created} 个任务，${failures.length} 组失败：${failures[0]}`, 'error');
+    else
+      island(failures[0] || '创建任务失败', 'error');
+    if (created) await loadTasks();
+  } finally { btn.disabled = false; }
 }
 $('startDownloadBtn').onclick = startDownload;
 $('downloadAllBtn').onclick = () => {
@@ -370,11 +593,13 @@ $('downloadAllBtn').onclick = () => {
   $('selectAll').checked = true;
   startDownload();
 };
-$$('#modeSeg .seg-item').forEach(b => b.onclick = () => {
-  $$('#modeSeg .seg-item').forEach(x => x.classList.toggle('active', x === b));
-  $('sharePanel').classList.toggle('hidden', b.dataset.mode !== 'share');
-  $('drivePanel').classList.toggle('hidden', b.dataset.mode !== 'drive');
-});
+function setMode(mode) {
+  $$('#modeSeg .seg-item').forEach(x => x.classList.toggle('active', x.dataset.mode === mode));
+  $('sharePanel').classList.toggle('hidden', mode !== 'share');
+  $('drivePanel').classList.toggle('hidden', mode !== 'drive');
+  if (mode === 'drive') ensureDriveLoaded();
+}
+$$('#modeSeg .seg-item').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 
 /* ── 任务 ── */
 let taskFilter = 'all';
@@ -512,6 +737,590 @@ $('closeQrBtn').onclick = () => {
 };
 
 
+/* ── 复制（clipboard API + 旧浏览器 fallback） ── */
+async function copyText(text, okMsg) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (!ok) throw new Error('copy failed');
+    }
+    island(okMsg || '已复制到剪贴板', 'success');
+    return true;
+  } catch {
+    island('复制失败，请手动选中复制', 'error');
+    return false;
+  }
+}
+
+const FOLDER_SVG = '<svg viewBox="0 0 24 24" class="file-icon"><path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v9a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18z"/></svg>';
+const FILE_SVG = '<svg viewBox="0 0 24 24" class="file-icon"><path d="M6 22a2 2 0 01-2-2V4a2 2 0 012-2h8a2.4 2.4 0 011.7.7l3.6 3.6A2.4 2.4 0 0120 8v12a2 2 0 01-2 2zM14 2v5a1 1 0 001 1h5"/></svg>';
+const CHEVRON_SVG = '<svg viewBox="0 0 24 24" class="drive-enter"><path d="M9 5l7 7-7 7"/></svg>';
+
+/* ══════ 我的网盘 ══════ */
+function ensureDriveLoaded() {
+  if (!accounts.length) { renderDriveEmpty(); return; }
+  if (!driveLoaded && !driveLoading) loadDrive();
+}
+function renderDriveBreadcrumb() {
+  $('driveBreadcrumb').innerHTML = drivePath.map((p, i) => {
+    const last = i === drivePath.length - 1;
+    return (i ? '<span class="crumb-sep">/</span>' : '')
+      + `<button class="crumb${last ? ' current' : ''}" data-crumb="${i}" ${last ? 'disabled' : ''}>${esc(p.name)}</button>`;
+  }).join('') + (driveKeyword
+    ? `<span class="crumb-search">搜索「${esc(driveKeyword)}」的结果</span>` : '');
+  $('driveBreadcrumb').querySelectorAll('[data-crumb]').forEach(b => b.onclick = () => {
+    drivePath = drivePath.slice(0, Number(b.dataset.crumb) + 1);
+    clearDriveSearch(false);
+    loadDrive();
+  });
+}
+function renderDriveEmpty() {
+  renderDriveBreadcrumb();
+  $('driveTitle').textContent = '我的网盘';
+  $('driveFileList').innerHTML = `
+    <div class="file-empty">
+      <div class="file-empty-title">还没有登录任何网盘账号</div>
+      <div class="file-empty-sub">登录后即可在这里浏览自己的网盘文件，勾选下载或获取直链</div>
+      <button class="btn solid sm drive-goto-login" id="driveGotoLoginBtn">去登录</button>
+    </div>`;
+  $('driveMeta').textContent = '';
+  $('driveSelectAll').checked = false;
+  const btn = $('driveGotoLoginBtn');
+  if (btn) btn.onclick = () => switchView('accounts');
+}
+function drivePicked() {
+  return [...$('driveFileList').querySelectorAll('input[type=checkbox][data-i]:checked')]
+    .map(c => driveEntries[Number(c.dataset.i)]);
+}
+function updateDriveMeta(extra) {
+  const dirs = driveEntries.filter(e => e.isDir).length;
+  const files = driveEntries.length - dirs;
+  const picked = drivePicked().length;
+  let text = `共 ${driveEntries.length} 项（${dirs} 个文件夹 · ${files} 个文件）`;
+  if (picked) text += ` · 已选 ${picked} 项`;
+  if (extra) text += ' · ' + extra;
+  $('driveMeta').innerHTML = esc(text)
+    + (updateDriveMeta._truncated
+      ? ' <span class="meta-warn">目录条目过多，已截断显示，请用搜索缩小范围</span>' : '');
+  const all = $('driveSelectAll');
+  all.checked = driveEntries.length > 0 && picked === driveEntries.length;
+  all.indeterminate = picked > 0 && picked < driveEntries.length;
+}
+function renderDriveList() {
+  const box = $('driveFileList');
+  if (!driveEntries.length) {
+    box.innerHTML = `
+      <div class="file-empty">
+        <div class="file-empty-title">${driveKeyword ? '没有找到匹配的文件' : '这个文件夹是空的'}</div>
+        <div class="file-empty-sub">${driveKeyword ? '换个关键词试试，或清除搜索查看全部' : '点面包屑可以回到上级目录'}</div>
+      </div>`;
+  } else {
+    box.innerHTML = driveEntries.map((e, i) => `
+      <div class="file-item drive-item${e.isDir ? ' dir-item' : ''}">
+        <input type="checkbox" data-i="${i}">
+        ${e.isDir ? FOLDER_SVG : FILE_SVG}
+        ${e.isDir
+          ? `<button class="fname drive-name" data-enter="${i}" title="打开 ${esc(e.name)}">${esc(e.name)}</button>${CHEVRON_SVG}`
+          : `<span class="fname" title="${esc(e.relativePath || e.name)}">${esc(e.name)}</span>`}
+        <span class="fsize">${e.isDir ? '' : fmtSize(e.size)}</span>
+      </div>`).join('');
+    box.querySelectorAll('[data-enter]').forEach(b => b.onclick = () => {
+      const e = driveEntries[Number(b.dataset.enter)];
+      drivePath.push({ fid: e.fid, name: e.name });
+      clearDriveSearch(false);
+      loadDrive();
+    });
+    box.querySelectorAll('input[type=checkbox]').forEach(c =>
+      c.onchange = () => updateDriveMeta());
+  }
+  updateDriveMeta();
+}
+async function loadDrive() {
+  if (!accounts.length) { renderDriveEmpty(); return; }
+  if (!driveAccountId) driveAccountId = accounts[0].id;
+  driveLoading = true;
+  renderDriveBreadcrumb();
+  $('driveFileList').innerHTML =
+    '<div class="file-empty"><div class="file-empty-title loading-text">正在加载目录…</div></div>';
+  $('driveMeta').textContent = '';
+  $('driveRefreshBtn').disabled = true;
+  try {
+    const parent = drivePath[drivePath.length - 1];
+    const body = { accountId: driveAccountId, parentId: parent.fid };
+    if (driveKeyword) body.keyword = driveKeyword;
+    const res = await post('drive/list', body);
+    driveEntries = res.entries || [];
+    driveLoaded = true;
+    updateDriveMeta._truncated = !!res.truncated;
+    const acc = accounts.find(a => a.id === driveAccountId);
+    $('driveTitle').textContent =
+      `${res.kindName || acc?.kindName || PAN_NAME[res.kind] || '我的网盘'} · ${parent.name}`;
+    renderDriveList();
+    if (res.truncated)
+      island(`目录共 ${res.total ?? driveEntries.length} 项，已截断显示`, 'error');
+  } catch (e) {
+    driveEntries = [];
+    $('driveFileList').innerHTML = `
+      <div class="file-empty">
+        <div class="file-empty-title">加载失败</div>
+        <div class="file-empty-sub">${esc(e.message)}</div>
+        <button class="btn secondary sm drive-goto-login" id="driveRetryBtn">重试</button>
+      </div>`;
+    $('driveMeta').textContent = '';
+    const btn = $('driveRetryBtn');
+    if (btn) btn.onclick = loadDrive;
+  } finally {
+    driveLoading = false;
+    $('driveRefreshBtn').disabled = false;
+  }
+}
+function clearDriveSearch(reload = true) {
+  driveKeyword = '';
+  $('driveSearch').value = '';
+  $('driveClearSearchBtn').classList.add('hidden');
+  if (reload) loadDrive();
+}
+$('driveAccount').onchange = (e) => {
+  driveAccountId = e.target.value;
+  drivePath = [{ fid: '', name: '根目录' }];
+  clearDriveSearch(false);
+  driveLoaded = false;
+  loadDrive();
+};
+$('driveRefreshBtn').onclick = loadDrive;
+function doDriveSearch() {
+  driveKeyword = $('driveSearch').value.trim();
+  $('driveClearSearchBtn').classList.toggle('hidden', !driveKeyword);
+  loadDrive();
+}
+$('driveSearchBtn').onclick = doDriveSearch;
+$('driveSearch').onkeydown = (e) => { if (e.key === 'Enter') doDriveSearch(); };
+$('driveClearSearchBtn').onclick = () => clearDriveSearch(true);
+$('driveSelectAll').onchange = (e) => {
+  $('driveFileList').querySelectorAll('input[type=checkbox][data-i]')
+    .forEach(c => c.checked = e.target.checked);
+  updateDriveMeta();
+};
+
+/* 勾选展开：文件夹递归展开成文件（下载 / 直链共用） */
+async function expandDrivePicked() {
+  const picked = drivePicked();
+  if (!picked.length) { island('请先勾选文件或文件夹', 'error'); return null; }
+  const res = await post('drive/expand', {
+    accountId: driveAccountId,
+    entries: picked.map(e => ({
+      fid: e.fid, name: e.name, isDir: !!e.isDir, size: e.size || 0,
+      relativePath: e.relativePath || e.name,
+    })),
+  });
+  const files = (res.entries || []).filter(e => !e.isDir);
+  if (res.errors && res.errors.length)
+    island(`${res.errors.length} 个文件夹展开失败：${res.errors[0].error || ''}`, 'error');
+  if (res.truncated)
+    island(`展开已截断：${res.truncateReason || '文件过多'}`, 'error');
+  if (!files.length) { island('勾选内容里没有可下载的文件', 'error'); return null; }
+  return files;
+}
+$('driveDownloadBtn').onclick = async () => {
+  const btn = $('driveDownloadBtn');
+  btn.disabled = true;
+  try {
+    const files = await expandDrivePicked();
+    if (!files) return;
+    const jobs = await post('drive/download', {
+      accountId: driveAccountId,
+      files,
+      destDir: $('driveDestDir').value.trim(),
+      chunkCount: chunkVal(),
+    });
+    island(`已创建 ${Array.isArray(jobs) ? jobs.length : files.length} 个下载任务`, 'success');
+    await loadTasks();
+  } catch (e) { island(e.message, 'error'); }
+  finally { btn.disabled = false; }
+};
+$('driveLinksBtn').onclick = async () => {
+  const btn = $('driveLinksBtn');
+  btn.disabled = true;
+  try {
+    const files = await expandDrivePicked();
+    if (!files) return;
+    const res = await post('links', {
+      accountId: driveAccountId, source: 'own', share: null, files,
+    });
+    showLinks(res, '我的网盘 · 直链');
+  } catch (e) { island(e.message, 'error'); }
+  finally { btn.disabled = false; }
+};
+
+/* ══════ 获取直链 ══════ */
+function showLinks(res, title) {
+  currentLinks = { items: res.items || [], expiresHint: res.expiresHint || '' };
+  const ok = currentLinks.items.filter(i => i.url);
+  $('linksTitle').textContent =
+    `${title || '直链'}（成功 ${res.okCount ?? ok.length} · 失败 ${res.failCount ?? (currentLinks.items.length - ok.length)}）`;
+  $('linksHint').textContent = currentLinks.expiresHint;
+  $('linksHint').classList.toggle('hidden', !currentLinks.expiresHint);
+  $('linksList').innerHTML = currentLinks.items.length
+    ? currentLinks.items.map((it, i) => `
+      <div class="link-item${it.url ? '' : ' failed'}">
+        <div class="link-main">
+          <div class="link-name" title="${esc(it.relativePath || it.name)}">${esc(it.name)}
+            <span class="fsize">${fmtSize(it.size)}</span></div>
+          ${it.url
+            ? `<div class="link-url" title="${esc(it.url)}">${esc(it.url)}</div>`
+            : `<div class="link-error">获取失败：${esc(it.error || '未知原因')}</div>`}
+        </div>
+        ${it.url ? `<button class="btn ghost sm" data-copy-link="${i}">复制</button>` : ''}
+      </div>`).join('')
+    : '<div class="file-empty"><div class="file-empty-title">没有可获取直链的文件</div></div>';
+  $('linksList').querySelectorAll('[data-copy-link]').forEach(b => b.onclick = () =>
+    copyText(currentLinks.items[Number(b.dataset.copyLink)].url, '直链已复制'));
+  $('copyAllLinksBtn').disabled = !ok.length;
+  $$('#linksModal [data-export]').forEach(b => b.disabled = !ok.length);
+  $('linksModal').classList.remove('hidden');
+}
+$('closeLinksBtn').onclick = () => $('linksModal').classList.add('hidden');
+$('linksModal').addEventListener('click', (e) => {
+  if (e.target === $('linksModal')) $('linksModal').classList.add('hidden');
+});
+$('copyAllLinksBtn').onclick = () => {
+  const urls = currentLinks.items.filter(i => i.url).map(i => i.url);
+  if (!urls.length) return island('没有可复制的直链', 'error');
+  copyText(urls.join('\n'), `已复制 ${urls.length} 条直链`);
+};
+
+/* 导出四格式：后端生成文本文件，fetch blob 保存（演示模式本地生成） */
+function demoExportText(format, items) {
+  const ok = items.filter(i => i.url);
+  if (format === 'txt') return ok.map(i => i.url).join('\n') + '\n';
+  if (format === 'urls') return ok.map(i => `${i.name}\n${i.url}`).join('\n\n') + '\n';
+  if (format === 'curl') return ok.map(i =>
+    `curl -L -o "${(i.relativePath || i.name).replace(/"/g, '\\"')}" "${i.url}"`).join('\n') + '\n';
+  return ok.map(i => `${i.url}\n  out=${i.relativePath || i.name}`).join('\n') + '\n';
+}
+async function exportLinks(format) {
+  const items = currentLinks.items.filter(i => i.url)
+    .map(i => ({ name: i.name, size: i.size, relativePath: i.relativePath || i.name, url: i.url }));
+  if (!items.length) return island('没有可导出的直链', 'error');
+  const ext = { txt: 'txt', urls: 'txt', curl: 'sh', aria2: 'txt' }[format] || 'txt';
+  try {
+    let blob, filename = `gezi-links.${ext}`;
+    if (DEMO) {
+      blob = new Blob([demoExportText(format, items)], { type: 'text/plain;charset=utf-8' });
+    } else {
+      const res = await fetch('api/links/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format, items }),
+      });
+      if (!res.ok) {
+        let msg = `导出失败 (${res.status})`;
+        try { msg = (await res.json()).error || msg; } catch { /* 非 JSON 错误体 */ }
+        throw new Error(msg);
+      }
+      const cd = res.headers.get('Content-Disposition') || '';
+      const m = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+      if (m) filename = decodeURIComponent(m[1]);
+      blob = await res.blob();
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    island('已导出 ' + filename, 'success');
+  } catch (e) { island(e.message, 'error'); }
+}
+$$('#linksModal [data-export]').forEach(b => b.onclick = () => exportLinks(b.dataset.export));
+
+/* 分享页获取直链：单链接一组 / 批量按组分别调 api/links 再汇总 */
+$('getLinksBtn').onclick = async () => {
+  const groups = pickedShareGroups().filter(g => g.files.length);
+  const total = groups.reduce((n, g) => n + g.files.length, 0);
+  if (!total) return island('请先勾选文件', 'error');
+  if (shareMode === 'single' && !currentShare)
+    return island('请先解析分享链接', 'error');
+  const btn = $('getLinksBtn');
+  btn.disabled = true;
+  btn.textContent = '获取中…';
+  try {
+    const items = [];
+    const hints = [];
+    let okCount = 0, failCount = 0;
+    for (const g of groups) {
+      try {
+        const res = await post('links', {
+          accountId: g.accountId, source: 'share', share: g.share, files: g.files,
+        });
+        items.push(...(res.items || []));
+        okCount += res.okCount ?? (res.items || []).filter(i => i.url).length;
+        failCount += res.failCount ?? (res.items || []).filter(i => !i.url).length;
+        if (res.expiresHint && !hints.includes(res.expiresHint)) hints.push(res.expiresHint);
+      } catch (e) {
+        for (const f of g.files)
+          items.push({ fid: f.fid, name: f.name, size: f.size,
+            relativePath: f.relativePath || f.name, url: null, error: e.message });
+        failCount += g.files.length;
+      }
+    }
+    showLinks({ items, okCount, failCount, expiresHint: hints.join(' ') }, '分享文件 · 直链');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<svg viewBox="0 0 24 24" class="bi"><path d="M10 14a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 10a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg> 获取直链';
+  }
+};
+
+/* ══════ 批量导入 ══════ */
+function renderBatchResult(res) {
+  shareMode = 'batch';
+  batchGroups = res.results || [];
+  currentShare = null;
+  currentEntries = [];
+  $('resultTitle').textContent =
+    `批量解析 · ${batchGroups.length} 个分享 · 共 ${res.totalFiles ?? 0} 个文件`
+    + `（成功 ${res.okCount ?? 0} · 失败 ${res.failCount ?? 0}）`;
+  $('fileList').innerHTML = batchGroups.map((g, gi) => {
+    const kindName = g.kindName || PAN_NAME[g.kind] || g.kind || '未知网盘';
+    if (!g.ok) return `
+      <div class="group-head failed">
+        <span class="group-title">${gi + 1}. ${esc(kindName)}${g.shareId ? ' · ' + esc(g.shareId) : ''}</span>
+        <span class="group-error">解析失败：${esc(g.error || '未知原因')}</span>
+      </div>`;
+    const files = (g.entries || []).filter(e => !e.isDir).length;
+    const dirs = (g.entries || []).length - files;
+    const rows = (g.entries || []).map((e, i) => {
+      const indent = `style="padding-left:${10 + (e.depth || 0) * 18}px"`;
+      if (e.isDir) return `
+      <div class="file-item dir-item" ${indent}>
+        ${FOLDER_SVG}
+        <span class="fname" title="${esc(e.relativePath || e.name)}">${esc(e.name)}</span>
+        <span class="fsize"></span>
+      </div>`;
+      return `
+      <label class="file-item" ${indent}>
+        <input type="checkbox" data-g="${gi}" data-i="${i}" checked>
+        ${FILE_SVG}
+        <span class="fname" title="${esc(e.relativePath || e.name)}">${esc(e.name)}</span>
+        <span class="fsize">${fmtSize(e.size)}</span>
+      </label>`;
+    }).join('');
+    return `
+      <div class="group-head">
+        <label class="group-check"><input type="checkbox" data-group-all="${gi}" checked></label>
+        <span class="group-title">${gi + 1}. ${esc(kindName)}${g.shareId ? ' · ' + esc(g.shareId) : ''}</span>
+        <span class="group-meta">${files} 个文件${dirs ? ` · ${dirs} 个文件夹` : ''}</span>
+        ${g.truncated ? `<span class="meta-warn">已截断：${esc(g.truncateReason || '条目过多')}</span>` : ''}
+        ${g.errors && g.errors.length ? `<span class="meta-warn">${g.errors.length} 个文件夹展开失败</span>` : ''}
+      </div>
+      ${rows || '<div class="group-empty">这个分享里没有文件</div>'}`;
+  }).join('') || '<div class="file-empty"><div class="file-empty-title">没有识别到分享链接</div></div>';
+  $('fileList').querySelectorAll('[data-group-all]').forEach(c => c.onchange = () => {
+    $('fileList').querySelectorAll(`input[type=checkbox][data-g="${c.dataset.groupAll}"]`)
+      .forEach(x => x.checked = c.checked);
+  });
+  $('selectAll').checked = true;
+  $('parseResult').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+async function parseBatch(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) { island('请先粘贴分享链接', 'error'); return false; }
+  const res = await post('share/parse-batch', {
+    text: trimmed,
+    accountId: $('parseAccount').value || undefined,
+  });
+  renderBatchResult(res);
+  if (res.failCount && res.okCount)
+    island(`批量解析完成：${res.okCount} 个成功，${res.failCount} 个失败，共 ${res.totalFiles} 个文件`, 'error');
+  else if (res.okCount)
+    island(`批量解析成功：${res.okCount} 个分享，共 ${res.totalFiles} 个文件`, 'success');
+  else
+    island('批量解析全部失败，请检查链接与提取码', 'error');
+  return true;
+}
+$('batchImportBtn').onclick = () => {
+  $('batchModal').classList.remove('hidden');
+  $('batchText').focus();
+};
+function closeBatch() { $('batchModal').classList.add('hidden'); }
+$('closeBatchBtn').onclick = closeBatch;
+$('cancelBatchBtn').onclick = closeBatch;
+$('batchModal').addEventListener('click', (e) => {
+  if (e.target === $('batchModal')) closeBatch();
+});
+let batchSplitTimer = null;
+$('batchText').addEventListener('input', () => {
+  clearTimeout(batchSplitTimer);
+  const text = $('batchText').value.trim();
+  if (!text) { $('batchCount').textContent = ''; return; }
+  batchSplitTimer = setTimeout(async () => {
+    try {
+      const r = await post('share/split', { text });
+      $('batchCount').textContent = r.count
+        ? `已识别 ${r.count} 个链接` + (r.items?.length
+          ? '（' + r.items.map(i => i.kindName || PAN_NAME[i.kind] || i.kind).join('、') + '）' : '')
+        : '未识别到分享链接';
+    } catch { $('batchCount').textContent = ''; }
+  }, 400);
+});
+$('startBatchBtn').onclick = async () => {
+  const btn = $('startBatchBtn');
+  btn.disabled = true;
+  btn.textContent = '解析中…';
+  try {
+    if (await parseBatch($('batchText').value)) closeBatch();
+  } catch (e) { island(e.message, 'error'); }
+  finally { btn.disabled = false; btn.textContent = '开始解析'; }
+};
+
+/* 粘贴即识别：shareText 粘贴多条链接时自动转批量解析，单条保持原流程 */
+$('shareText').addEventListener('paste', (e) => {
+  const text = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+  if (!text.trim()) return;
+  e.preventDefault();
+  (async () => {
+    let count = 0;
+    try { count = (await post('share/split', { text })).count || 0; }
+    catch { count = 0; }
+    if (count > 1) {
+      $('shareText').value = text.trim().split(/\s+/)[0] || '';
+      island(`识别到 ${count} 个分享链接，已自动批量解析`, 'success');
+      try { await parseBatch(text); }
+      catch (err) { island(err.message, 'error'); }
+    } else {
+      // 单条：按普通粘贴处理（替换选中内容）
+      const el = $('shareText');
+      const { selectionStart: s, selectionEnd: en } = el;
+      el.value = el.value.slice(0, s) + text.trim() + el.value.slice(en);
+      el.focus();
+    }
+  })();
+});
+
+/* ══════ 运行日志 ══════ */
+function logLevelClass(level) {
+  const l = String(level || '').toLowerCase();
+  if (l.includes('error') || l.includes('critical') || l.includes('fatal')) return 'error';
+  if (l.includes('warn')) return 'warning';
+  if (l.includes('debug') || l.includes('trace')) return 'debug';
+  return 'info';
+}
+const LOG_LEVEL_TEXT = {
+  trace: '跟踪', debug: '调试', information: '信息', info: '信息',
+  warning: '警告', warn: '警告', error: '错误', critical: '严重', fatal: '严重',
+};
+function fmtLogTime(at) {
+  const d = new Date(at);
+  if (isNaN(d)) return String(at ?? '');
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `
+    + `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function logLineText(e) {
+  return `[${fmtLogTime(e.at)}] [${e.level || ''}]`
+    + (e.category ? ` [${e.category}]` : '') + ` ${e.message || ''}`;
+}
+function renderLogs() {
+  const box = $('logList');
+  if (!logEntries.length) {
+    box.innerHTML = '<div class="log-empty">暂无日志</div>';
+  } else {
+    box.innerHTML = logEntries.map(e => `
+      <div class="log-line">
+        <span class="log-time">${esc(fmtLogTime(e.at))}</span>
+        <span class="log-badge ${logLevelClass(e.level)}">${esc(LOG_LEVEL_TEXT[String(e.level || '').toLowerCase()] || e.level || '')}</span>
+        ${e.category ? `<span class="log-cat">${esc(e.category)}</span>` : ''}
+        <span class="log-msg">${esc(e.message)}</span>
+      </div>`).join('');
+  }
+  $('logMeta').textContent = logEntries.length
+    ? `显示 ${logEntries.length} 条` + ($('logLevel').value ? '（已按级别过滤）' : '')
+    : '';
+}
+async function loadLogs(reset = false) {
+  if (reset) { logEntries = []; logLastSeq = 0; }
+  const level = $('logLevel').value;
+  const res = await api(
+    `logs?after=${logLastSeq}&level=${encodeURIComponent(level)}&limit=500`);
+  const fresh = res.entries || [];
+  if (fresh.length) {
+    logEntries.push(...fresh);
+    if (logEntries.length > 1000) logEntries = logEntries.slice(-1000);
+  }
+  if (res.lastSeq != null) logLastSeq = res.lastSeq;
+  else if (fresh.length) logLastSeq = fresh[fresh.length - 1].seq;
+  logLoaded = true;
+  const box = $('logList');
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  renderLogs();
+  if (reset || nearBottom) box.scrollTop = box.scrollHeight;
+}
+function stopLogAutoRefresh() {
+  clearInterval(logTimer);
+  logTimer = null;
+}
+$('logsToggleBtn').onclick = async () => {
+  const body = $('logsBody');
+  const opening = body.classList.contains('hidden');
+  body.classList.toggle('hidden', !opening);
+  $('logsToggleBtn').textContent = opening ? '收起' : '展开';
+  if (opening) {
+    if (!logLoaded) {
+      $('logList').innerHTML = '<div class="log-empty">正在加载日志…</div>';
+      try { await loadLogs(true); }
+      catch (e) { $('logList').innerHTML = `<div class="log-empty">加载失败：${esc(e.message)}</div>`; }
+    }
+    if ($('logAutoRefresh').checked) $('logAutoRefresh').dispatchEvent(new Event('change'));
+  } else {
+    stopLogAutoRefresh();
+  }
+};
+$('logLevel').onchange = async () => {
+  try { await loadLogs(true); } catch (e) { island(e.message, 'error'); }
+};
+$('logAutoRefresh').onchange = (e) => {
+  stopLogAutoRefresh();
+  if (e.target.checked && !$('logsBody').classList.contains('hidden')) {
+    logTimer = setInterval(() => loadLogs().catch(() => {}), 3000);
+  }
+};
+$('logRefreshBtn').onclick = async () => {
+  try { await loadLogs(); island('日志已刷新', 'success'); }
+  catch (e) { island(e.message, 'error'); }
+};
+$('logCopyBtn').onclick = () => {
+  if (!logEntries.length) return island('暂无日志可复制', 'error');
+  copyText(logEntries.map(logLineText).join('\n'), `已复制 ${logEntries.length} 条日志`);
+};
+$('logClearBtn').onclick = async () => {
+  if (!confirm('清空全部运行日志？')) return;
+  try {
+    await post('logs/clear');
+    logEntries = [];
+    logLastSeq = 0;
+    renderLogs();
+    island('日志已清空', 'success');
+    await loadLogs().catch(() => {});
+  } catch (e) { island(e.message, 'error'); }
+};
+$('diagBtn').addEventListener('click', (e) => {
+  if (DEMO) {
+    e.preventDefault();
+    island('演示模式：诊断包为模拟入口，真实环境会下载 zip', 'success');
+  }
+  // 真实环境走 <a href="api/diagnostics" download>，相对路径自动带网关 base
+});
+
 /* ── 设置页 ── */
 let currentSettings = null;
 const completedSeen = new Set();
@@ -558,8 +1367,10 @@ async function loadSettings() {
     $('setProxyPassword').placeholder = s.hasProxyPassword
       ? '已保存（留空保持不变）' : '未设置';
     $('setClearProxyPassword').checked = false;
-    if (s.downloadSubdir)
+    if (s.downloadSubdir) {
       $('destDir').placeholder = s.downloadSubdir + '（设置中的默认目录）';
+      $('driveDestDir').placeholder = s.downloadSubdir + '（设置中的默认目录）';
+    }
   } catch (e) { island(e.message, 'error'); }
 }
 $('saveSettingsBtn').onclick = async () => {

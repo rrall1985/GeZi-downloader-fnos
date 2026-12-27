@@ -111,6 +111,9 @@ public sealed class GeZiState
     private readonly string _path;
     private PersistedState _state = new();
 
+    /// <summary>状态目录（gezi.state.json 所在目录；日志落盘 logs/ 子目录用）。</summary>
+    public string StateDir { get; private set; }
+
     public GeZiState()
         : this(Environment.GetEnvironmentVariable("GEZI_STATE_DIR")
             ?? Environment.GetEnvironmentVariable("TRIM_PKGVAR")
@@ -122,6 +125,7 @@ public sealed class GeZiState
     public GeZiState(string dir)
     {
         Directory.CreateDirectory(dir);
+        StateDir = dir;
         _path = Path.Combine(dir, "gezi.state.json");
         Load();
     }
@@ -171,6 +175,17 @@ public sealed class GeZiState
         {
             var result = new List<object>();
             foreach (var a in _state.Accounts) result.Add(a.ToPublicDto());
+            return result;
+        }
+    }
+
+    /// <summary>全部账号记录（克隆，顺序即添加顺序；批量解析自动选账号/诊断包用）。</summary>
+    public List<AccountRecord> ListAccountRecords()
+    {
+        lock (_lock)
+        {
+            var result = new List<AccountRecord>();
+            foreach (var a in _state.Accounts) result.Add(a.Clone());
             return result;
         }
     }

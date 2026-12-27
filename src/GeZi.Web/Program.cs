@@ -32,6 +32,8 @@ builder.Logging.AddSimpleConsole(o =>
     o.SingleLine = true;
     o.TimestampFormat = "HH:mm:ss ";
 });
+// ASP.NET 日志同时进 WebLog 环形缓冲（/api/logs 与诊断包，写入时脱敏）
+builder.Logging.AddProvider(new WebLogLoggerProvider());
 
 string urls = Environment.GetEnvironmentVariable("ASPNETCORE_URLS") ?? "http://+:8080";
 builder.WebHost.UseUrls(urls);
@@ -60,6 +62,11 @@ builder.Services.AddSingleton<GeZiState>();
 builder.Services.AddSingleton<DownloadManager>();
 
 var app = builder.Build();
+
+// 日志落盘：状态目录 logs/gezi-web.log（追加、2MB 轮转保留 3 份；失败不影响主流程）
+WebLog.Instance.EnableFileSink(
+    app.Services.GetRequiredService<GeZiState>().StateDir);
+WebLog.Instance.Info("startup", "GeZi Web 服务启动");
 
 string gatewayPrefix = (Environment.GetEnvironmentVariable("GATEWAY_PREFIX") ?? "").TrimEnd('/');
 string webPassword = Environment.GetEnvironmentVariable("GEZI_WEB_PASSWORD") ?? "";
@@ -130,7 +137,7 @@ provider.Mappings[".js"] = "application/javascript; charset=utf-8";
 app.UseDefaultFiles(new DefaultFilesOptions { DefaultFileNames = { "index.html" } });
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = provider });
 
-string Version = "2.4.5-fnos.1";
+string Version = "2.4.8-fnos";
 
 app.MapGet("/api/status", (GeZiState state, DownloadManager mgr) => Results.Ok(new
 {
@@ -181,11 +188,17 @@ app.MapPost("/api/accounts", async (HttpContext ctx, GeZiState state) =>
     if (!cred.HasAny)
         throw new ArgumentException("请至少填写一项登录凭据");
     var rec = state.UpsertAccount(kind, id, label, cred);
+    WebLog.Instance.Info("account", $"保存账号 id={rec.Id} kind={kind}");
     return Results.Ok(rec.ToPublicDto());
 });
 
 app.MapDelete("/api/accounts/{id}", (string id, GeZiState state) =>
-    Results.Ok(new { deleted = state.DeleteAccount(id) }));
+{
+    bool deleted = state.DeleteAccount(id);
+    if (deleted)
+        WebLog.Instance.Info("account", $"删除账号 id={id}");
+    return Results.Ok(new { deleted });
+});
 
 app.MapPost("/api/share/parse", async (HttpContext ctx, GeZiState state, DownloadManager mgr) =>
 {
@@ -296,6 +309,7 @@ app.MapPut("/api/settings", async (HttpContext ctx, GeZiState state, DownloadMan
             proxyPassword = GetStr(root, "proxyPassword");
         var saved = state.UpdateSettings(next, proxyPassword);
         mgr.ApplySettings();
+        WebLog.Instance.Info("settings", "设置已保存");
         return Results.Ok(saved.ToDto());
     }
     catch (ArgumentException ex)
@@ -303,6 +317,160 @@ app.MapPut("/api/settings", async (HttpContext ctx, GeZiState state, DownloadMan
         return Results.BadRequest(new { ok = false, error = ex.Message });
     }
 });
+
+
+// ── 我的网盘 ──
+app.MapPost("/api/drive/list", async (HttpContext ctx, DownloadManager mgr) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        return Results.Ok(await mgr.ListOwnDirAsync(
+            GetStr(root, "accountId"), GetStr(root, "parentId"), GetStr(root, "keyword")));
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
+app.MapPost("/api/drive/expand", async (HttpContext ctx, DownloadManager mgr) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        return Results.Ok(await mgr.ExpandOwnAsync(
+            GetStr(root, "accountId"), ParseEntries(root, "entries")));
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
+app.MapPost("/api/drive/download", async (HttpContext ctx, DownloadManager mgr) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        var account = mgr.RequireAccount(GetStr(root, "accountId"));
+        int? chunks = null;
+        if (root.TryGetProperty("chunkCount", out var c) && c.TryGetInt32(out var ci) && ci > 0)
+            chunks = ci;
+        return Results.Ok(await mgr.StartOwnDownloadsAsync(
+            ParseEntries(root, "files"), account, GetStr(root, "destDir"), chunks));
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
+// ── 直链与导出 ──
+app.MapPost("/api/links", async (HttpContext ctx, DownloadManager mgr) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        PanShareRef shareRef = null;
+        if (root.TryGetProperty("share", out var shareEl)
+            && shareEl.ValueKind == JsonValueKind.Object)
+            shareRef = ParseShareRefEl(shareEl);
+        return Results.Ok(await mgr.GetLinksAsync(
+            GetStr(root, "accountId"), GetStr(root, "source"), shareRef,
+            ParseEntries(root, "files")));
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
+app.MapPost("/api/links/export", async (HttpContext ctx) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        string format = GetStr(root, "format");
+        var items = new List<LinkExportItem>();
+        if (root.TryGetProperty("items", out var itemsEl)
+            && itemsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var it in itemsEl.EnumerateArray())
+            {
+                items.Add(new LinkExportItem
+                {
+                    Name = GetStr(it, "name"),
+                    Size = it.TryGetProperty("size", out var sz) && sz.TryGetInt64(out var n) ? n : 0,
+                    RelativePath = GetStr(it, "relativePath"),
+                    Url = GetStr(it, "url"),
+                });
+            }
+        }
+        // 纯函数生成；绝不包含账号 Cookie/token（入参本身也没有）
+        string text = LinkExportText.Build(format, items);
+        WebLog.Instance.Info("links",
+            $"导出直链 format={format} items={items.Count}");
+        return Results.File(Encoding.UTF8.GetBytes(text),
+            "text/plain; charset=utf-8", LinkExportText.FileNameFor(format));
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
+// ── 批量导入 ──
+// 粘贴即识别：只拆分不发网络请求，不回传提取码明文
+app.MapPost("/api/share/split", async (HttpContext ctx) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var refs = ShareTextSplitter.Split(GetStr(body.RootElement, "text"));
+        return Results.Ok(new
+        {
+            count = refs.Count,
+            items = refs.Select(r => new
+            {
+                kind = r.Kind.ToString(),
+                kindName = PanUrlParser.DisplayNameOf(r.Kind),
+                shareId = r.ShareId,
+                hasPasscode = r.HasPasscode,
+            }).ToList(),
+        });
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
+app.MapPost("/api/share/parse-batch", async (HttpContext ctx, DownloadManager mgr) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        return Results.Ok(await mgr.ParseShareBatchAsync(
+            GetStr(root, "text"), GetStr(root, "accountId")));
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
+// ── 日志与诊断包 ──
+// level 过滤语义：该级别及以上（如 warn = warn+error）；after=seq 增量拉取
+app.MapGet("/api/logs", (HttpContext ctx) =>
+{
+    long after = long.TryParse(ctx.Request.Query["after"].ToString(), out var a) ? a : 0;
+    int limit = int.TryParse(ctx.Request.Query["limit"].ToString(), out var l) && l > 0
+        ? l : 500;
+    string level = ctx.Request.Query["level"].ToString();
+    var (entries, lastSeq, total) = WebLog.Instance.Query(after, level, limit);
+    return Results.Ok(new
+    {
+        entries = entries.Select(e => e.ToDto()).ToList(),
+        lastSeq,
+        total,
+    });
+});
+
+app.MapPost("/api/logs/clear", () =>
+{
+    WebLog.Instance.Clear();
+    return Results.Ok(new { ok = true });
+});
+
+app.MapGet("/api/diagnostics", (GeZiState state, DownloadManager mgr) =>
+    Results.File(DiagnosticsPack.Build(Version, state, mgr),
+        "application/zip", "gezi-diagnostics.zip"));
 
 // 夸克扫码登录（无需 WebView2，走内置 OpenSSL 通道）
 app.MapPost("/api/qr/start", async () =>
@@ -333,8 +501,9 @@ app.MapPost("/api/qr/poll", async (HttpContext ctx, GeZiState state) =>
         svc.Dispose();
         if (ok && !string.IsNullOrEmpty(cookie))
         {
-            state.UpsertAccount(PanKind.Quark, null, "夸克网盘（扫码登录）",
+            var qrRec = state.UpsertAccount(PanKind.Quark, null, "夸克网盘（扫码登录）",
                 new PanCredential { QuarkCookie = cookie });
+            WebLog.Instance.Info("account", $"扫码登录保存账号 id={qrRec.Id} kind=Quark");
             return Results.Ok(new { ok = true, stage = "GotTicket", loggedIn = true });
         }
         return Results.Ok(new { ok = false, stage = "GotTicket", error });
@@ -409,3 +578,39 @@ static int GetInt(JsonElement root, string name, int fallback)
 
 static bool GetBool(JsonElement root, string name)
     => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
+// 新 API 统一错误：中文消息（脱敏后）+ 400，前端读 error 字段展示
+static IResult ApiError(Exception ex)
+    => Results.BadRequest(new { ok = false, error = WebLog.RedactExtra(ex.Message) });
+
+// 条目数组入参（drive/expand、drive/download、links 共用字段形态）
+static List<PanFileEntry> ParseEntries(JsonElement root, string name)
+{
+    var files = new List<PanFileEntry>();
+    if (root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Array)
+    {
+        foreach (var f in el.EnumerateArray())
+        {
+            files.Add(new PanFileEntry
+            {
+                Fid = GetStr(f, "fid"),
+                Name = GetStr(f, "name"),
+                Size = f.TryGetProperty("size", out var s) && s.TryGetInt64(out var sz) ? sz : 0,
+                IsDir = GetBool(f, "isDir"),
+                Token = GetStr(f, "token"),
+                Md5 = GetStr(f, "md5"),
+                RelativePath = GetStr(f, "relativePath"),
+            });
+        }
+    }
+    return files;
+}
+
+static PanShareRef ParseShareRefEl(JsonElement share) => new PanShareRef
+{
+    Kind = Enum.TryParse<PanKind>(GetStr(share, "kind"), true, out var k) ? k : PanKind.Quark,
+    ShareId = GetStr(share, "shareId"),
+    Passcode = GetStr(share, "passcode"),
+    StartFid = string.IsNullOrEmpty(GetStr(share, "startFid")) ? "0" : GetStr(share, "startFid"),
+    RawUrl = GetStr(share, "rawUrl"),
+};
