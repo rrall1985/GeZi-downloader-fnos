@@ -84,7 +84,7 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 取流通道。默认走 Windows 自带的 SChannel（<see cref="HttpChunkTransport"/>）；
+    /// 取流通道。默认走 HttpClient 连接池（<see cref="HttpChunkTransport"/>，HTTP/1.1）；
     /// UC 必须换成 <see cref="OpenSslChunkTransport"/>，否则 CDN 会按 TLS 指纹回 403。
     /// </summary>
     public IChunkTransport Transport

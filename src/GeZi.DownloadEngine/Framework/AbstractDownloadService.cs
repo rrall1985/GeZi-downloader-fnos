@@ -426,7 +426,7 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
     /// </remarks>
     public static void ApplyGlobalServicePointSettings()
     {
-        // .NET 10：ServicePointManager 已过时（SYSLIB0014）且不再影响
+        // .NET 10：ServicePointManager 已过时且不再影响
         // HttpClient/SslStream；旧实现强制 TLS 1.0/1.1/1.2 的做法在
         // Linux 版只会降级安全性，故改为无操作，保留方法兼容调用方。
     }

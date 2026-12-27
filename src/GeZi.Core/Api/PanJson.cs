@@ -29,6 +29,11 @@ namespace GeZi.Core.Api
     /// / 基础类型，让上层四家网盘客户端代码无需改动。
     /// </para>
     /// </summary>
+    /// <remarks>
+    /// 数值字段一律走 <see cref="AsLong"/>/<see cref="AsInt"/>（null/缺失回 0）；
+    /// 直接对 JsonElement 调 TryGetInt64 在值非 Number 时会抛异常，
+    /// JsonElement 场景用 <see cref="JsonSafe"/>。
+    /// </remarks>
     public static class PanJson
     {
         private static readonly JsonSerializerOptions SerializeOptions = new JsonSerializerOptions
@@ -150,9 +155,16 @@ namespace GeZi.Core.Api
                 return (long)(double)o;
             if (o is decimal)
                 return (long)(decimal)o;
+            if (o is float)
+                return (long)(float)o;
+            if (o is bool)
+                return (bool)o ? 1 : 0;
             long parsed;
             if (long.TryParse(AsString(o), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
                 return parsed;
+            double parsedDouble;
+            if (double.TryParse(AsString(o), NumberStyles.Float, CultureInfo.InvariantCulture, out parsedDouble))
+                return (long)parsedDouble;
             return 0;
         }
 

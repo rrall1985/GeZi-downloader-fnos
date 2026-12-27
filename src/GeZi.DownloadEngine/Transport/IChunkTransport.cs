@@ -4,8 +4,8 @@
 //
 // 本文件是五层架构里下载引擎的「取流零件」抽象。
 // 设计目标：把「怎么拿到一段 Range 响应流」从分片调度里剥离出来，
-// 使同一套调度逻辑既能走 Windows 自带的 SChannel（HttpWebRequest），
-// 也能走 OpenSSL 3.5.7（UC 的 CDN 会按 TLS ClientHello 指纹拒绝 SChannel）。
+// 使同一套调度逻辑既能走默认 HttpClient 连接池（HTTP/1.1），
+// 也能走 OpenSSL 3.5.7（UC 的 CDN 会按 TLS ClientHello 指纹拒绝系统 TLS）。
 
 using System;
 using GeZi.Core.Support;

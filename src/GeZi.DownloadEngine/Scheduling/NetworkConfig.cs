@@ -33,7 +33,7 @@ namespace GeZi.DownloadEngine
             try
             {
                 // .NET 10：ServicePointManager 已过时且不再影响
-                // HttpClient/SocketsHttpHandler（SYSLIB0014），连接上限由各
+                // HttpClient/SocketsHttpHandler，连接上限由各
                 // handler 的 MaxConnectionsPerServer 与调度器预算控制，
                 // 这里只保留线程池预热。connBudget 参数保留兼容调用方。
                 if (connBudget < 64) connBudget = 64;

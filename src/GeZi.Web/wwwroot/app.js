@@ -194,6 +194,34 @@ if (DEMO) {
       })),
     };
   };
+  /* 保存目录演示树：相对路径 -> 子目录名（mkdir 会往里加） */
+  const mockDirTree = {
+    '': ['电影', '音乐', '电视剧', '备份'],
+    '电影': ['4K原盘', '纪录片'],
+    '电影/4K原盘': [],
+    '电影/纪录片': [],
+    '音乐': ['无损'],
+    '音乐/无损': [],
+    '电视剧': [],
+    '备份': ['照片'],
+    '备份/照片': [],
+  };
+  const mockBrowse = (rel) => {
+    if (!(rel in mockDirTree)) throw new Error('目录不存在：' + rel);
+    const segs = rel ? rel.split('/') : [];
+    return {
+      ok: true, path: rel,
+      parent: segs.length ? segs.slice(0, -1).join('/') : null,
+      breadcrumbs: [{ name: '下载目录', path: '' },
+        ...segs.map((s, i) => ({ name: s, path: segs.slice(0, i + 1).join('/') }))],
+      displayPath: '/vol1/downloads' + (rel ? '/' + rel : ''),
+      writable: true, truncated: false,
+      entries: mockDirTree[rel].map(name => ({
+        name, path: rel ? rel + '/' + name : name,
+        writable: true, isSymlink: false, accessible: true,
+      })),
+    };
+  };
   let mockLogSeq = 0;
   const mockQrPolls = {};
   let mockLogs = [];
@@ -214,7 +242,7 @@ if (DEMO) {
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '0.0.5', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
+      version: '0.0.6', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
       viaGateway: true, webPasswordConfigured: false, standaloneNoPasswordWarning: false,
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
@@ -225,9 +253,9 @@ if (DEMO) {
       ],
     };
     if (path === 'update/check') return {
-      ok: true, currentVersion: '0.0.5', latestVersion: '0.0.5', hasUpdate: false,
+      ok: true, currentVersion: '0.0.6', latestVersion: '0.0.6', hasUpdate: false,
       releaseUrl: 'https://github.com/rrall1985/GeZi-downloader-fnos/releases',
-      message: '已是最新版本 v0.0.5（演示模式）',
+      message: '已是最新版本 v0.0.6（演示模式）',
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
@@ -239,6 +267,25 @@ if (DEMO) {
           proxyMode: 'none', proxyHost: '', proxyPort: 0, proxyUsername: '',
           hasProxyPassword: false, autoResume: false,
           completionNotify: 'island', historyLimit: 200 };
+    if (path.startsWith('settings/browse')) {
+      const q = new URLSearchParams(path.slice(path.indexOf('?') + 1));
+      return mockBrowse(q.get('path') || '');
+    }
+    if (path === 'settings/mkdir') {
+      const b = opts.body ? JSON.parse(opts.body) : {};
+      const parent = b.path || '';
+      const name = (b.name || '').trim();
+      if (!name || /[/\\]/.test(name) || name === '.' || name === '..')
+        throw new Error('文件夹名称不合法');
+      if (!(parent in mockDirTree)) throw new Error('父目录不存在：' + parent);
+      if (mockDirTree[parent].includes(name))
+        throw new Error('已存在同名的文件或文件夹：' + name);
+      mockDirTree[parent].push(name);
+      const child = parent ? parent + '/' + name : name;
+      mockDirTree[child] = [];
+      return { ok: true, name, path: child, parent,
+        displayPath: '/vol1/downloads/' + child };
+    }
     if (path === 'share/parse') return mockParse();
     if (path === 'download') { island('演示模式：任务已模拟创建', 'success'); return [{}]; }
     const body = opts.body ? JSON.parse(opts.body) : {};
@@ -1773,6 +1820,103 @@ $('saveSettingsBtn').onclick = async () => {
     await loadSettings();
   } catch (e) { island(e.message, 'error'); }
 };
+/* ── 保存目录选择器（浏览下载根内子目录，确认回填相对子目录） ── */
+let dirBrowseState = null; // 最近一次 browse 结果（path/parent/displayPath/entries）
+async function loadDirBrowse(rel) {
+  $('dirList').innerHTML = '<div class="file-empty"><div class="file-empty-sub">正在加载目录…</div></div>';
+  try {
+    const r = await api('settings/browse?path=' + encodeURIComponent(rel || ''));
+    dirBrowseState = r;
+    renderDirBrowse();
+  } catch (e) {
+    // 手填了不存在/不合法的目录时打开选择器：回退根目录并提示
+    if (rel) {
+      island(e.message + '，已回到下载目录根', 'error');
+      return loadDirBrowse('');
+    }
+    dirBrowseState = null;
+    $('dirCrumbs').innerHTML = '';
+    $('dirDisplayPath').textContent = '—';
+    $('dirList').innerHTML = `<div class="file-empty"><div class="file-empty-title">目录加载失败</div>`
+      + `<div class="file-empty-sub">${esc(e.message)}</div></div>`;
+    $('dirUpBtn').disabled = true;
+    $('confirmDirBtn').disabled = true;
+  }
+}
+function renderDirBrowse() {
+  const r = dirBrowseState;
+  if (!r) return;
+  $('dirCrumbs').innerHTML = (r.breadcrumbs || []).map((c, i, arr) => {
+    const last = i === arr.length - 1;
+    return (i ? '<span class="crumb-sep">/</span>' : '')
+      + `<button class="crumb${last ? ' current' : ''}" data-dir-crumb="${esc(c.path)}" ${last ? 'disabled' : ''}>${esc(c.name)}</button>`;
+  }).join('');
+  $('dirCrumbs').querySelectorAll('[data-dir-crumb]').forEach(b =>
+    b.onclick = () => loadDirBrowse(b.dataset.dirCrumb));
+  $('dirDisplayPath').textContent = r.displayPath || '—';
+  $('dirUpBtn').disabled = r.parent === null || r.parent === undefined;
+  $('confirmDirBtn').disabled = false;
+  const entries = r.entries || [];
+  $('dirList').innerHTML = entries.length
+    ? entries.map(e => `
+      <div class="file-item dir-item${e.accessible ? '' : ' inaccessible'}" data-dir-path="${esc(e.path)}" ${e.accessible ? '' : 'title="该目录指向下载目录之外，不能选择"'}>
+        ${FOLDER_SVG}
+        <span class="fname" title="${esc(e.path)}">${esc(e.name)}</span>
+        ${e.isSymlink ? '<span class="dir-tag">链接</span>' : ''}
+        ${e.accessible && !e.writable ? '<span class="dir-tag">只读</span>' : ''}
+        ${e.accessible ? CHEVRON_SVG : ''}
+      </div>`).join('')
+      + (r.truncated ? '<div class="file-empty"><div class="file-empty-sub">子目录过多，仅显示前 1000 个</div></div>' : '')
+    : '<div class="file-empty"><div class="file-empty-title">此目录下没有子文件夹</div>'
+      + '<div class="file-empty-sub">可直接选择此目录，或在下方新建文件夹</div></div>';
+  $('dirList').querySelectorAll('[data-dir-path]').forEach(el => {
+    el.onclick = () => {
+      const entry = entries.find(e => e.path === el.dataset.dirPath);
+      if (entry && entry.accessible) loadDirBrowse(entry.path);
+      else island('该目录指向下载目录之外，不能选择', 'error');
+    };
+  });
+}
+function closeDirModal() { $('dirModal').classList.add('hidden'); }
+$('browseDirBtn').onclick = () => {
+  $('dirModal').classList.remove('hidden');
+  $('dirNewName').value = '';
+  loadDirBrowse($('setDownloadSubdir').value.trim().replace(/^\/+|\/+$/g, ''));
+};
+$('closeDirBtn').onclick = closeDirModal;
+$('cancelDirBtn').onclick = closeDirModal;
+$('dirModal').addEventListener('click', (e) => {
+  if (e.target === $('dirModal')) closeDirModal();
+});
+$('dirUpBtn').onclick = () => {
+  if (dirBrowseState && dirBrowseState.parent !== null
+      && dirBrowseState.parent !== undefined)
+    loadDirBrowse(dirBrowseState.parent);
+};
+$('confirmDirBtn').onclick = () => {
+  if (!dirBrowseState) return;
+  $('setDownloadSubdir').value = dirBrowseState.path || '';
+  closeDirModal();
+  island(dirBrowseState.path
+    ? '已选择保存子目录：' + dirBrowseState.path + '（保存设置后生效）'
+    : '已选择下载目录根（保存设置后生效）', 'success');
+};
+async function dirMkdir() {
+  const name = $('dirNewName').value.trim();
+  if (!name) return island('请输入文件夹名称', 'error');
+  if (!dirBrowseState) return island('目录尚未加载完成', 'error');
+  try {
+    const created = await post('settings/mkdir',
+      { path: dirBrowseState.path || '', name });
+    $('dirNewName').value = '';
+    island('已新建文件夹：' + created.path, 'success');
+    await loadDirBrowse(created.path);
+  } catch (e) { island(e.message, 'error'); }
+}
+$('dirMkdirBtn').onclick = dirMkdir;
+$('dirNewName').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') dirMkdir();
+});
 $('resumePendingBtn').onclick = async () => {
   try {
     const r = await post('tasks/resume-pending');

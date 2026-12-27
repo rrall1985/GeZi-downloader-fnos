@@ -8,6 +8,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using GeZi.Core.Api;
 using GeZi.Core.Models;
 using GeZi.DownloadEngine.Storage;
@@ -250,6 +251,194 @@ namespace GeZi.SelfTest
             string raw = File.ReadAllText(Path.Combine(dir, "gezi.state.json"));
             Check("diag.state_encrypted_at_rest",
                 !raw.Contains("SECRET_PUS_VALUE") && !raw.Contains("SECRET_PUUS_VALUE"));
+        }
+
+        // 设置页保存目录浏览/新建：穿越、绝对路径、符号链接逃逸、
+        // 名称校验、只列目录。全部临时目录假数据。
+        private static void TestDirBrowser()
+        {
+            string root = Path.Combine(_tmp, "browse-root");
+            string outside = Path.Combine(_tmp, "browse-outside");
+            Directory.CreateDirectory(Path.Combine(root, "电影", "4K原盘"));
+            Directory.CreateDirectory(Path.Combine(root, "音乐"));
+            Directory.CreateDirectory(outside);
+            File.WriteAllText(Path.Combine(root, "a.txt"), "x");
+            File.WriteAllText(Path.Combine(root, "电影", "movie.mkv"), "x");
+            bool linksOk = true;
+            try
+            {
+                Directory.CreateSymbolicLink(Path.Combine(root, "escape"), outside);
+                Directory.CreateSymbolicLink(Path.Combine(root, "inside-link"),
+                    Path.Combine(root, "电影"));
+                Directory.CreateSymbolicLink(Path.Combine(root, "broken"),
+                    Path.Combine(root, "no-such-target"));
+            }
+            catch { linksOk = false; }
+
+            bool ThrowsArg(Action a)
+            {
+                try { a(); return false; }
+                catch (ArgumentException) { return true; }
+            }
+            JsonElement Json(object o) =>
+                JsonDocument.Parse(JsonSerializer.Serialize(o)).RootElement.Clone();
+
+            // 相对路径归一化与穿越拒绝
+            Check("dirbrowse.normalize_root",
+                DownloadDirBrowser.NormalizeRelative(null) == ""
+                && DownloadDirBrowser.NormalizeRelative("  ") == "");
+            Check("dirbrowse.normalize_trim",
+                DownloadDirBrowser.NormalizeRelative(" 电影/ ") == "电影");
+            Check("dirbrowse.reject_dotdot",
+                ThrowsArg(() => DownloadDirBrowser.NormalizeRelative("../etc"))
+                && ThrowsArg(() => DownloadDirBrowser.NormalizeRelative("电影/../../etc"))
+                && ThrowsArg(() => DownloadDirBrowser.NormalizeRelative("..")));
+            Check("dirbrowse.reject_absolute",
+                ThrowsArg(() => DownloadDirBrowser.NormalizeRelative("/etc"))
+                && ThrowsArg(() => DownloadDirBrowser.NormalizeRelative("//server/share"))
+                && ThrowsArg(() => DownloadDirBrowser.NormalizeRelative("C:/Windows")));
+            Check("dirbrowse.reject_backslash_and_empty_seg",
+                ThrowsArg(() => DownloadDirBrowser.NormalizeRelative(@"电影\4K原盘"))
+                && ThrowsArg(() => DownloadDirBrowser.NormalizeRelative("电影//4K原盘"))
+                && ThrowsArg(() => DownloadDirBrowser.NormalizeRelative("./电影")));
+            Check("dirbrowse.reject_control",
+                ThrowsArg(() => DownloadDirBrowser.NormalizeRelative("电影\u0001x")));
+            Check("dirbrowse.parent_of",
+                DownloadDirBrowser.ParentOf("") == null
+                && DownloadDirBrowser.ParentOf("电影") == ""
+                && DownloadDirBrowser.ParentOf("电影/4K原盘") == "电影");
+            Check("dirbrowse.display_path",
+                DownloadDirBrowser.DisplayPath("/vol1/downloads", "") == "/vol1/downloads"
+                && DownloadDirBrowser.DisplayPath("/vol1/downloads/", "电影")
+                    == "/vol1/downloads/电影");
+
+            // 新建名称校验：合法样本
+            Check("dirbrowse.name_valid",
+                DownloadDirBrowser.ValidateFolderName("新文件夹") == "新文件夹"
+                && DownloadDirBrowser.ValidateFolderName("  My Movies 2026 ") == "My Movies 2026"
+                && DownloadDirBrowser.ValidateFolderName("电影.合集") == "电影.合集");
+            // 新建名称校验：非法样本
+            Check("dirbrowse.name_reject_empty_dot",
+                ThrowsArg(() => DownloadDirBrowser.ValidateFolderName(""))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("  "))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("."))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("..")));
+            Check("dirbrowse.name_reject_separators",
+                ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("a/b"))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName(@"a\b"))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("../x")));
+            Check("dirbrowse.name_reject_illegal_chars",
+                ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("a:b"))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("a?b"))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("a*b"))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("a|b"))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("a\u0002b")));
+            Check("dirbrowse.name_reject_reserved",
+                ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("CON"))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("con.txt"))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("LPT1"))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("aux")));
+            Check("dirbrowse.name_reject_long_and_trailing_dot",
+                ThrowsArg(() => DownloadDirBrowser.ValidateFolderName(new string('a', 129)))
+                && ThrowsArg(() => DownloadDirBrowser.ValidateFolderName("name.")));
+
+            // 列举：只含目录不含文件，含面包屑/上级/宿主路径
+            var rootDto = Json(DownloadDirBrowser.Browse(root, "/vol1/downloads", ""));
+            var names = new List<string>();
+            bool escapeAccessible = true, insideAccessible = false;
+            foreach (var e in rootDto.GetProperty("entries").EnumerateArray())
+            {
+                names.Add(e.GetProperty("name").GetString());
+                if (e.GetProperty("name").GetString() == "escape")
+                    escapeAccessible = e.GetProperty("accessible").GetBoolean();
+                if (e.GetProperty("name").GetString() == "inside-link")
+                    insideAccessible = e.GetProperty("accessible").GetBoolean();
+            }
+            Check("dirbrowse.list_dirs_only",
+                names.Contains("电影") && names.Contains("音乐")
+                && !names.Contains("a.txt"), string.Join(",", names));
+            Check("dirbrowse.root_parent_null_display",
+                rootDto.GetProperty("parent").ValueKind == JsonValueKind.Null
+                && rootDto.GetProperty("displayPath").GetString() == "/vol1/downloads"
+                && rootDto.GetProperty("breadcrumbs").GetArrayLength() == 1);
+            var subDto = Json(DownloadDirBrowser.Browse(root, "/vol1/downloads", "电影"));
+            Check("dirbrowse.sub_list_and_parent",
+                subDto.GetProperty("entries").GetArrayLength() == 1
+                && subDto.GetProperty("entries")[0].GetProperty("path").GetString()
+                    == "电影/4K原盘"
+                && subDto.GetProperty("parent").GetString() == ""
+                && subDto.GetProperty("displayPath").GetString() == "/vol1/downloads/电影"
+                && subDto.GetProperty("breadcrumbs").GetArrayLength() == 2);
+
+            // 浏览穿越/绝对/不存在一律拒绝
+            Check("dirbrowse.browse_traversal_rejected",
+                ThrowsArg(() => DownloadDirBrowser.Browse(root, root, "../browse-outside"))
+                && ThrowsArg(() => DownloadDirBrowser.Browse(root, root, "/etc"))
+                && ThrowsArg(() => DownloadDirBrowser.Browse(root, root, "不存在的目录")));
+
+            if (linksOk)
+            {
+                Check("dirbrowse.symlink_escape_marked_inaccessible", !escapeAccessible);
+                Check("dirbrowse.symlink_inside_accessible", insideAccessible);
+                Check("dirbrowse.browse_symlink_escape_rejected",
+                    ThrowsArg(() => DownloadDirBrowser.Browse(root, root, "escape"))
+                    && ThrowsArg(() => DownloadDirBrowser.ResolveUnderRoot(root, "escape/sub")));
+                Check("dirbrowse.browse_broken_link_rejected",
+                    ThrowsArg(() => DownloadDirBrowser.Browse(root, root, "broken")));
+                Check("dirbrowse.symlink_inside_resolves",
+                    DownloadDirBrowser.ResolveUnderRoot(root, "inside-link")
+                        == Path.GetFullPath(Path.Combine(root, "电影")));
+            }
+            else
+            {
+                Console.WriteLine("SKIP dirbrowse.symlink（宿主不支持符号链接）");
+            }
+
+            // 新建：成功、重名、与文件同名、非法名、父目录穿越/逃逸
+            var created = Json(DownloadDirBrowser.CreateFolder(
+                root, "/vol1/downloads", "电影", "纪录片"));
+            Check("dirbrowse.mkdir_ok",
+                created.GetProperty("path").GetString() == "电影/纪录片"
+                && created.GetProperty("displayPath").GetString()
+                    == "/vol1/downloads/电影/纪录片"
+                && Directory.Exists(Path.Combine(root, "电影", "纪录片")));
+            Check("dirbrowse.mkdir_exists_rejected",
+                ThrowsArg(() => DownloadDirBrowser.CreateFolder(root, root, "电影", "纪录片"))
+                && ThrowsArg(() => DownloadDirBrowser.CreateFolder(root, root, "", "a.txt")));
+            Check("dirbrowse.mkdir_invalid_name_rejected",
+                ThrowsArg(() => DownloadDirBrowser.CreateFolder(root, root, "", "../evil"))
+                && ThrowsArg(() => DownloadDirBrowser.CreateFolder(root, root, "", "CON")));
+            Check("dirbrowse.mkdir_parent_traversal_rejected",
+                ThrowsArg(() => DownloadDirBrowser.CreateFolder(
+                    root, root, "../browse-outside", "evil"))
+                && !Directory.Exists(Path.Combine(outside, "evil")));
+            if (linksOk)
+                Check("dirbrowse.mkdir_parent_symlink_escape_rejected",
+                    ThrowsArg(() => DownloadDirBrowser.CreateFolder(
+                        root, root, "escape", "evil2"))
+                    && !Directory.Exists(Path.Combine(outside, "evil2")));
+
+            // 设置保存：指向根外的符号链接子目录拒绝，正常/未建子目录放行
+            string oldRoot = Environment.GetEnvironmentVariable("GEZI_DOWNLOAD_ROOT");
+            try
+            {
+                Environment.SetEnvironmentVariable("GEZI_DOWNLOAD_ROOT", root);
+                if (linksOk)
+                    Check("dirbrowse.settings_symlink_subdir_rejected",
+                        ThrowsArg(() => new GeZiSettings { DownloadSubdir = "escape" }
+                            .ValidateAndNormalize()));
+                var okSettings = new GeZiSettings { DownloadSubdir = "电影/纪录片" };
+                okSettings.ValidateAndNormalize();
+                var futureSettings = new GeZiSettings { DownloadSubdir = "还没建的目录" };
+                futureSettings.ValidateAndNormalize();
+                Check("dirbrowse.settings_normal_subdir_ok",
+                    okSettings.DownloadSubdir == "电影/纪录片"
+                    && futureSettings.DownloadSubdir == "还没建的目录");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GEZI_DOWNLOAD_ROOT", oldRoot);
+            }
         }
     }
 }

@@ -30,7 +30,7 @@ internal static class ExceptionHelper
         // 三条判据全不成立，异常一路走到 ChunkDownloader 的兜底 catch：
         //     LogCritical("分片 N 发生致命错误") + throw
         // ⇒ 整个融合引擎失败 ⇒ 全部 1024 个分片作废、连接池清空、重新取链重来。
-        // 用户看到的就是"速度突然掉到 0 再爬起来"，而 h1 抛的是 WebException，
+        // 用户看到的就是"速度突然掉到 0 再爬起来"，而旧版 h1 通道抛的是 WebException，
         // 在白名单里，所以从来没出现过这个现象 —— 不是 h2 不稳定，是它的异常没人接。
         if (error.HasSourcePrefix("System.Net."))
             return true;

@@ -219,6 +219,21 @@ namespace GeZi.SelfTest
         Run("update_check_parse", TestUpdateCheckParse);
         Run("preview_path_guard", TestPreviewPathGuard);
         Run("diagnostics_redaction", TestDiagnosticsRedaction);
+        Run("dl_transport_basic", TestDlTransportBasic);
+        Run("dl_transport_headers_status", TestDlTransportHeadersStatus);
+        Run("dl_transport_pool_limit", TestDlTransportPoolLimit);
+        Run("dl_transport_timeout", TestDlTransportTimeout);
+        Run("dl_probe", TestDlProbe);
+        Run("dl_engine_single_multi", TestDlEngineSingleMulti);
+        Run("dl_engine_ignore_range", TestDlEngineIgnoreRange);
+        Run("dl_engine_link_refresh", TestDlEngineLinkRefresh);
+        Run("dl_engine_rate_limit", TestDlEngineRateLimit);
+        Run("dl_engine_pause_resume", TestDlEnginePauseResume);
+        Run("dl_engine_interrupt_resume", TestDlEngineInterruptResume);
+        Run("dl_engine_old_resume", TestDlEngineOldResume);
+        Run("dl_proxy_generation", TestDlProxyGeneration);
+        Run("jsonsafe_null_fields", TestJsonSafeNullFields);
+        Run("dir_browser", TestDirBrowser);
             }
             catch (Exception ex)
             {

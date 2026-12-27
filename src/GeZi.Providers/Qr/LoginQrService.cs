@@ -646,14 +646,7 @@ namespace GeZi.Providers.Qr
         private static string AsString(object o) => o as string;
 
         private static long AsLong(object o)
-        {
-            if (o is long) return (long)o;
-            if (o is int) return (int)o;
-            if (o is double) return (long)(double)o;
-            if (o is decimal) return (long)(decimal)o;
-            if (o is string s) { long v; return long.TryParse(s, out v) ? v : 0; }
-            return 0;
-        }
+            => GeZi.Core.Api.PanJson.AsLong(o);
 
         private static string JoinCookies(Dictionary<string, string> d)
         {

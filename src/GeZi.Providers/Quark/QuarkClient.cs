@@ -1416,27 +1416,10 @@ namespace GeZi.Providers.Quark
             return null;
         }
 
+        // 数值取值统一走 PanJson.AsLong（null/缺失/字符串数字都安全回 0），
+        // 不再各维护一份慢慢漂移。
         private static long AsLong(object o)
-        {
-            if (o == null)
-                return 0;
-            if (o is long)
-                return (long)o;
-            if (o is int)
-                return (int)o;
-            if (o is double)
-                return (long)(double)o;
-            if (o is decimal)
-                return (long)(decimal)o;
-            if (o is float)
-                return (long)(float)o;
-            if (o is string s)
-            {
-                long v;
-                return long.TryParse(s, out v) ? v : 0;
-            }
-            return 0;
-        }
+            => GeZi.Core.Api.PanJson.AsLong(o);
 
         private static bool AsBool(object o)
         {

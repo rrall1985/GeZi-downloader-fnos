@@ -8,6 +8,17 @@ using System.Security.Principal;
 
 namespace GeZi.DownloadEngine.Framework;
 
+/// <summary>
+/// 探测与分片请求共用的请求配置（bezzad 框架继承下来的字段集）。
+/// <para>
+/// 0.0.6 起取流与探测都走 HttpClient 连接池，真正被映射到请求上的
+/// 只有 Headers / Accept / Referer / UserAgent / IfModifiedSince /
+/// AllowAutoRedirect / Timeout；其余字段（CachePolicy、
+/// CookieContainer、Credentials、Proxy、Pipelined 等）是旧版取流
+/// 模型的历史字段，全仓无人设置，保留仅为兼容调用方编译。
+/// Cookie 走 Headers["Cookie"]，代理走 NetworkOptions。
+/// </para>
+/// </summary>
 public class RequestConfiguration
 {
     public RequestConfiguration()
@@ -35,11 +46,11 @@ public class RequestConfiguration
     public string Accept { get; set; }
 
     /// <summary>
-    ///     Set <see cref="System.Net.HttpWebRequest.AllowAutoRedirect" /> to true to allow the current request to
+    ///     Set <c>AllowAutoRedirect</c> to true to allow the current request to
     ///     automatically
     ///     follow HTTP redirection headers to the new location of a resource. Default value is true.
     ///     The maximum number of redirections to follow is set by the
-    ///     <see cref="System.Net.HttpWebRequest.MaximumAutomaticRedirections" /> property.
+    ///     <c>MaximumAutomaticRedirections</c> property.
     /// </summary>
     public bool AllowAutoRedirect { get; set; }
 
@@ -75,7 +86,7 @@ public class RequestConfiguration
     ///     (if there is one),
     ///     or tries to reuse an anonymous sessions if <see cref="ClientCertificates" /> is empty.
     ///     For performance reasons, you shouldn't add a client certificate to a
-    ///     <see cref="HttpWebRequest" /> unless you know the server will ask for it.
+    ///     旧版取流请求 unless you know the server will ask for it.
     /// </remarks>
     /// <exception cref="ArgumentNullException">The value specified for a set operation is null.</exception>
     public X509CertificateCollection ClientCertificates { get; set; }
@@ -98,8 +109,8 @@ public class RequestConfiguration
     ///     credentials associated with the current instance. The default is null.
     /// </summary>
     /// <remarks>
-    ///     The <seealso cref="System.Net.HttpWebRequest.Credentials" /> property contains authentication
-    ///     information to identify the client making the request. The <see cref="System.Net.HttpWebRequest.Credentials" />
+    ///     The <c>Credentials</c> property contains authentication
+    ///     information to identify the client making the request. The <c>Credentials</c>
     ///     property
     ///     can be either an instance of NetworkCredential, in which case the user, password,
     ///     and domain information contained in the NetworkCredential instance is used to authenticate the request,
@@ -137,7 +148,7 @@ public class RequestConfiguration
     public TokenImpersonationLevel ImpersonationLevel { get; set; }
 
     /// <summary>
-    ///     An application uses <see cref="System.Net.HttpWebRequest.KeepAlive" /> to
+    ///     An application uses <c>KeepAlive</c> to
     ///     indicate a preference for persistent connections. When this property is true,
     ///     the application makes persistent connections to the servers that support them.
     /// </summary>
@@ -166,9 +177,9 @@ public class RequestConfiguration
     public string MediaType { get; set; }
     /// <summary>
     ///     An application uses this property to indicate a preference for pipelined connections.
-    ///     If <see cref="System.Net.HttpWebRequest.Pipelined" /> is true ,
+    ///     If <c>Pipelined</c> is true ,
     ///     an application makes pipelined connections to servers that support them. The default is true.
-    ///     Pipelined connections are made only when the <seealso cref="System.Net.HttpWebRequest.KeepAlive" /> property is
+    ///     Pipelined connections are made only when the <c>KeepAlive</c> property is
     ///     true.
     /// </summary>
     public bool Pipelined { get; set; }
@@ -186,8 +197,8 @@ public class RequestConfiguration
     /// <summary>
     ///     A <see cref="System.Version" /> that represents the HTTP version to use for the request.
     ///     The default is <see cref="System.Net.HttpVersion.Version10" />.
-    ///     The <seealso cref="System.Net.HttpWebRequest" /> class supports only versions 1.0 and 1.1 of HTTP.
-    ///     Setting <see cref="System.Net.HttpWebRequest.ProtocolVersion" /> to a different version
+    ///     The 旧版取流请求 class supports only versions 1.0 and 1.1 of HTTP.
+    ///     Setting <c>ProtocolVersion</c> to a different version
     ///     causes a ArgumentException exception to be thrown.
     /// </summary>
     /// <exception cref="ArgumentException">
@@ -196,9 +207,9 @@ public class RequestConfiguration
     public Version ProtocolVersion { get; set; }
 
     /// <summary>
-    ///     The <see cref="System.Net.HttpWebRequest.Proxy" /> property identifies
+    ///     The <c>Proxy</c> property identifies
     ///     the WebProxy instance to use to communicate with the destination server.
-    ///     To specify that no proxy should be used, set the <see cref="System.Net.HttpWebRequest" />.
+    ///     To specify that no proxy should be used, set the 旧版取流请求.
     ///     Default value is null.
     /// </summary>
     /// <exception cref="ArgumentNullException">A set operation was requested and the specified value was null .</exception>
@@ -216,9 +227,9 @@ public class RequestConfiguration
     public string Referer { get; set; }
 
     /// <summary>
-    ///     When System.Net.HttpWebRequest.SendChunked is true , the request sends data to the destination in segments.
+    ///     When 旧版取流请求.SendChunked is true , the request sends data to the destination in segments.
     ///     The destination server is required to support receiving chunked data. The default value is false.
-    ///     Set this property to true only if the server specified by the System.Net.HttpWebRequest.
+    ///     Set this property to true only if the server specified by the 旧版取流请求.
     ///     Address property of the current instance accepts chunked data (i.e. is HTTP/1.1 or greater in compliance).
     ///     If the server does not accept chunked data, buffer all data to be written and send a HTTP Content-Length header
     ///     with the buffered data.
@@ -233,25 +244,25 @@ public class RequestConfiguration
 
     /// <summary>
     ///     A String that contains the value of the HTTP Transfer-encoding header. The default value is null.
-    ///     Clearing <see cref="System.Net.HttpWebRequest.TransferEncoding" /> by setting it to null has no effect
-    ///     on the value of <see cref="System.Net.HttpWebRequest.SendChunked" />.
-    ///     Values assigned to the <see cref="System.Net.HttpWebRequest.TransferEncoding" /> property replace any existing
+    ///     Clearing <c>TransferEncoding</c> by setting it to null has no effect
+    ///     on the value of <c>SendChunked</c>.
+    ///     Values assigned to the <c>TransferEncoding</c> property replace any existing
     ///     contents.
     ///     For additional information see section 14.41 of IETF RFC 2616 - HTTP/1.1.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    ///     <see cref="System.Net.HttpWebRequest.TransferEncoding" /> is set when
-    ///     <see cref="System.Net.HttpWebRequest.SendChunked" /> is false.
+    ///     <c>TransferEncoding</c> is set when
+    ///     <c>SendChunked</c> is false.
     /// </exception>
     /// <exception cref="ArgumentException">
-    ///     <see cref="System.Net.HttpWebRequest.TransferEncoding" /> is set to the value "Chunked". This value is case
+    ///     <c>TransferEncoding</c> is set to the value "Chunked". This value is case
     ///     insensitive.
     /// </exception>
     public string TransferEncoding { get; set; }
 
     /// <summary>
     ///     true if the default credentials are used; otherwise, false. The default value is false.
-    ///     Set this property to true when requests made by this <see cref="HttpWebRequest" /> object should,
+    ///     Set this property to true when requests made by this 旧版取流请求 object should,
     ///     if requested by the server, be authenticated using the credentials of the currently logged on user.
     ///     For client applications, this is the desired behavior in most scenarios. For middle-tier applications,
     ///     such as ASP.NET applications, instead of using this property, you would typically

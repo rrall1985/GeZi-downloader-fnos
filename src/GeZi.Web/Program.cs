@@ -71,6 +71,28 @@ WebLog.Instance.EnableFileSink(
     app.Services.GetRequiredService<GeZiState>().StateDir);
 WebLog.Instance.Info("startup", "GeZi Web 服务启动");
 
+// 全局异常兜底：没被端点自己 catch 的异常统一回中文 JSON，
+// 绝不把英文内部异常原文刷到前端红条；细节进日志（脱敏）。
+app.Use(async (ctx, next) =>
+{
+    try
+    {
+        await next();
+    }
+    catch (Exception ex)
+    {
+        if (ctx.Response.HasStarted)
+            throw;
+        WebLog.Instance.Warn("api",
+            $"未处理异常 {ctx.Request.Method} {ctx.Request.Path} "
+            + ex.GetType().Name + ": " + WebLog.RedactExtra(ex.Message));
+        ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        ctx.Response.ContentType = "application/json; charset=utf-8";
+        await ctx.Response.WriteAsync(JsonSerializer.Serialize(
+            new { ok = false, error = ApiErrorText.Friendly(ex) }));
+    }
+});
+
 string gatewayPrefix = (Environment.GetEnvironmentVariable("GATEWAY_PREFIX") ?? "").TrimEnd('/');
 string webPassword = Environment.GetEnvironmentVariable("GEZI_WEB_PASSWORD") ?? "";
 if (string.IsNullOrEmpty(webPassword) && string.IsNullOrWhiteSpace(gatewaySocket))
@@ -161,7 +183,7 @@ provider.Mappings[".js"] = "application/javascript; charset=utf-8";
 app.UseDefaultFiles(new DefaultFilesOptions { DefaultFileNames = { "index.html" } });
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = provider });
 
-string Version = "0.0.5";
+string Version = "0.0.6";
 
 app.MapGet("/api/status", (HttpContext ctx, GeZiState state, DownloadManager mgr) => Results.Ok(new
 {
@@ -200,10 +222,10 @@ app.MapPost("/api/accounts", async (HttpContext ctx, GeZiState state) =>
 {
     var body = await JsonDocument.ParseAsync(ctx.Request.Body);
     var root = body.RootElement;
-    PanKind kind = Enum.TryParse<PanKind>(root.TryGetProperty("kind", out var k) ? k.GetString() : "", true, out var parsed)
+    PanKind kind = Enum.TryParse<PanKind>(GetStr(root, "kind"), true, out var parsed)
         ? parsed : throw new ArgumentException("未知网盘类型");
-    string id = root.TryGetProperty("id", out var i) ? i.GetString() : null;
-    string label = root.TryGetProperty("label", out var l) ? l.GetString() : "";
+    string id = GetStr(root, "id");
+    string label = GetStr(root, "label");
     var cred = new PanCredential
     {
         QuarkCookie = GetStr(root, "quarkCookie"),
@@ -272,7 +294,9 @@ app.MapPost("/api/download", async (HttpContext ctx, GeZiState state, DownloadMa
     var account = state.FindAccount(accountId)
         ?? throw new InvalidOperationException("请先选择已登录账号");
 
-    var share = root.GetProperty("share");
+    if (!root.TryGetProperty("share", out var share)
+        || share.ValueKind != JsonValueKind.Object)
+        throw new ArgumentException("缺少分享信息，请重新解析分享链接");
     var shareRef = new PanShareRef
     {
         Kind = Enum.TryParse<PanKind>(GetStr(share, "kind"), true, out var k) ? k : PanKind.Quark,
@@ -291,7 +315,7 @@ app.MapPost("/api/download", async (HttpContext ctx, GeZiState state, DownloadMa
             {
                 Fid = GetStr(f, "fid"),
                 Name = GetStr(f, "name"),
-                Size = f.TryGetProperty("size", out var s) && s.TryGetInt64(out var sz) ? sz : 0,
+                Size = JsonSafe.GetInt64(f, "size"),
                 Token = GetStr(f, "token"),
                 Md5 = GetStr(f, "md5"),
                 RelativePath = GetStr(f, "relativePath"),
@@ -301,8 +325,9 @@ app.MapPost("/api/download", async (HttpContext ctx, GeZiState state, DownloadMa
 
     string dir = GetStr(root, "destDir");
     int? chunks = null;
-    if (root.TryGetProperty("chunkCount", out var c) && c.TryGetInt32(out var ci) && ci > 0)
-        chunks = ci;
+    int chunkCountValue = JsonSafe.GetInt32(root, "chunkCount", 0);
+    if (chunkCountValue > 0)
+        chunks = chunkCountValue;
 
     return Results.Ok(await mgr.StartDownloadsAsync(shareRef, files, account, dir, chunks));
 });
@@ -435,6 +460,34 @@ app.MapPut("/api/settings", async (HttpContext ctx, GeZiState state, DownloadMan
 });
 
 
+// ── 设置页保存目录浏览/新建（锁在下载根内，见 DownloadDirBrowser） ──
+// path 为相对子路径（空 = 下载根）；返回一级子目录、面包屑、上级与宿主视图路径
+app.MapGet("/api/settings/browse", (HttpContext ctx) =>
+{
+    try
+    {
+        return Results.Ok(DownloadDirBrowser.Browse(
+            DownloadManager.DownloadRoot, DownloadManager.DownloadRootDisplay,
+            ctx.Request.Query["path"].ToString()));
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
+app.MapPost("/api/settings/mkdir", async (HttpContext ctx) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        var created = DownloadDirBrowser.CreateFolder(
+            DownloadManager.DownloadRoot, DownloadManager.DownloadRootDisplay,
+            GetStr(root, "path"), GetStr(root, "name"));
+        WebLog.Instance.Info("settings", "已新建保存子目录");
+        return Results.Ok(created);
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
 // ── 我的网盘 ──
 app.MapPost("/api/drive/list", async (HttpContext ctx, DownloadManager mgr) =>
 {
@@ -468,8 +521,9 @@ app.MapPost("/api/drive/download", async (HttpContext ctx, DownloadManager mgr) 
         var root = body.RootElement;
         var account = mgr.RequireAccount(GetStr(root, "accountId"));
         int? chunks = null;
-        if (root.TryGetProperty("chunkCount", out var c) && c.TryGetInt32(out var ci) && ci > 0)
-            chunks = ci;
+        int chunkCountValue = JsonSafe.GetInt32(root, "chunkCount", 0);
+        if (chunkCountValue > 0)
+            chunks = chunkCountValue;
         return Results.Ok(await mgr.StartOwnDownloadsAsync(
             ParseEntries(root, "files"), account, GetStr(root, "destDir"), chunks));
     }
@@ -510,7 +564,7 @@ app.MapPost("/api/links/export", async (HttpContext ctx) =>
                 items.Add(new LinkExportItem
                 {
                     Name = GetStr(it, "name"),
-                    Size = it.TryGetProperty("size", out var sz) && sz.TryGetInt64(out var n) ? n : 0,
+                    Size = JsonSafe.GetInt64(it, "size"),
                     RelativePath = GetStr(it, "relativePath"),
                     Url = GetStr(it, "url"),
                 });
@@ -961,21 +1015,28 @@ static object LoginResultDto(LoginSaveResult saved, string successMessage, strin
     };
 }
 
-static string GetStr(JsonElement root, string name)
-    => root.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null ? v.GetString() ?? "" : "";
+// 入参安全取值统一走 JsonSafe：字段 null/缺失/字符串数字都不抛。
+// 🚨 JsonElement.TryGetInt64 对非 Number 值会直接抛 InvalidOperationException
+//（夸克条目 size:null 真机踩过），绝不能裸调。
+static string GetStr(JsonElement root, string name) => JsonSafe.GetString(root, name);
 
-static long GetLong(JsonElement root, string name)
-    => root.TryGetProperty(name, out var v) && v.TryGetInt64(out var n) ? n : 0;
+static long GetLong(JsonElement root, string name) => JsonSafe.GetInt64(root, name);
 
 static int GetInt(JsonElement root, string name, int fallback)
-    => root.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : fallback;
+    => JsonSafe.GetInt32(root, name, fallback);
 
-static bool GetBool(JsonElement root, string name)
-    => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+static bool GetBool(JsonElement root, string name) => JsonSafe.GetBool(root, name);
 
-// 新 API 统一错误：中文消息（脱敏后）+ 400，前端读 error 字段展示
+// 新 API 统一错误：中文消息 + 400，前端读 error 字段展示。
+// 英文内部异常经 ApiErrorText 映射为中文提示，细节记日志。
 static IResult ApiError(Exception ex)
-    => Results.BadRequest(new { ok = false, error = WebLog.RedactExtra(ex.Message) });
+{
+    string friendly = ApiErrorText.Friendly(ex);
+    if (friendly != ex.Message)
+        WebLog.Instance.Warn("api",
+            "内部异常 " + ex.GetType().Name + ": " + WebLog.RedactExtra(ex.Message));
+    return Results.BadRequest(new { ok = false, error = friendly });
+}
 
 // 条目数组入参（drive/expand、drive/download、links 共用字段形态）
 static List<PanFileEntry> ParseEntries(JsonElement root, string name)
@@ -989,7 +1050,7 @@ static List<PanFileEntry> ParseEntries(JsonElement root, string name)
             {
                 Fid = GetStr(f, "fid"),
                 Name = GetStr(f, "name"),
-                Size = f.TryGetProperty("size", out var s) && s.TryGetInt64(out var sz) ? sz : 0,
+                Size = JsonSafe.GetInt64(f, "size"),
                 IsDir = GetBool(f, "isDir"),
                 Token = GetStr(f, "token"),
                 Md5 = GetStr(f, "md5"),

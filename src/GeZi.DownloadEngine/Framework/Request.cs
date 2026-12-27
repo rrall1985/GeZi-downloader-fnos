@@ -3,16 +3,16 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using GeZi.Core.Support;
+using GeZi.DownloadEngine.Transport;
 
-// SYSLIB0014：HttpWebRequest 已过时，但它是引擎既有取流路径
-// （ServicePoint 连接上限、逐请求头控制与原版行为一致）；.NET 10 上
-// 它是 HttpClient 之上的兼容层，功能不受影响。整体迁移到
-// HttpClient 需单独批次做下载回归，本批次只做局部抑制并说明。
-#pragma warning disable SYSLIB0014
+// 0.0.6：探测路径与分片取流统一走 HttpConnectionPools 的
+// SocketsHttpHandler 连接池（HTTP/1.1）。此前探测走旧版兼容层取流，
+// 每次探测还要单独付一次握手且不复用分片池的连接；现在 Range 0-0
+// 探测与后续分片共用同一池，连接直接复用。
 
 namespace GeZi.DownloadEngine.Framework;
 
@@ -31,8 +31,8 @@ public class Request
     /// <summary>
     /// 把这条请求的地址换成新签发的直链（换链）。
     /// <para>
-    /// 每次真正发请求时才读 <see cref="Address"/>（<c>GetRequest</c> / <c>BuildChunkRequest</c>），
-    /// **已经在飞的那个请求**用的是它自己建好的 <c>HttpWebRequest</c>，不受影响 ——
+    /// 每次真正发请求时才读 <see cref="Address"/>（探测 / <c>BuildChunkRequest</c>），
+    /// **已经在飞的那个请求**用的是它自己建好的请求消息，不受影响 ——
     /// 所以换链对用户是不可见的：老连接把手里的分片下完，新起的连接自动走新链。
     /// </para>
     /// </summary>
@@ -65,128 +65,130 @@ public class Request
 
         Address = uri;
         _configuration = config ?? new RequestConfiguration();
-        _responseHeaders = new Dictionary<string, string>();
+        _responseHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         _contentRangePattern = new Regex(@"bytes\s*((?<from>\d*)\s*-\s*(?<to>\d*)|\*)\s*\/\s*(?<size>\d+|\*)", RegexOptions.Compiled);
     }
 
-    private HttpWebRequest GetRequest(string method)
+    /// <summary>
+    /// 按配置拼一次探测请求消息。
+    /// <para>
+    /// 只映射真正影响探测语义的字段：Headers / Accept / Referer /
+    /// UserAgent / IfModifiedSince。旧配置里其余字段（CachePolicy、
+    /// ClientCertificates、CookieContainer、Credentials、Proxy 等）
+    /// 在连接池模型下是 handler 级或无对应物，且全仓无人设置 ——
+    /// Cookie 走 Headers["Cookie"]、代理走 NetworkOptions，
+    /// 与分片取流口径一致。字段保留在 RequestConfiguration 上兼容调用方。
+    /// </para>
+    /// </summary>
+    private HttpRequestMessage BuildProbeMessage(bool addRange)
     {
-        HttpWebRequest request = WebRequest.CreateHttp(Address);
-        NetworkOptions.ApplyTo(request);
-        request.UseDefaultCredentials = _configuration.UseDefaultCredentials; // Note: set default before other configs
-        request.Headers = _configuration.Headers;
-        request.Accept = _configuration.Accept;
-        request.AllowAutoRedirect = _configuration.AllowAutoRedirect;
-        request.AuthenticationLevel = _configuration.AuthenticationLevel;
-        request.AutomaticDecompression = _configuration.AutomaticDecompression;
-        request.CachePolicy = _configuration.CachePolicy;
-        request.ClientCertificates = _configuration.ClientCertificates;
-        request.ConnectionGroupName = _configuration.ConnectionGroupName;
-        request.ContentType = _configuration.ContentType;
-        request.CookieContainer = _configuration.CookieContainer;
-        request.Expect = _configuration.Expect;
-        request.ImpersonationLevel = _configuration.ImpersonationLevel;
-        request.KeepAlive = _configuration.KeepAlive;
-        request.MaximumAutomaticRedirections = _configuration.MaximumAutomaticRedirections;
-        request.MediaType = _configuration.MediaType;
-        request.Method = method;
-        request.Pipelined = _configuration.Pipelined;
-        request.PreAuthenticate = _configuration.PreAuthenticate;
-        request.ProtocolVersion = _configuration.ProtocolVersion;
-        request.Proxy = _configuration.Proxy;
-        request.Referer = _configuration.Referer;
-        request.SendChunked = _configuration.SendChunked;
-        request.Timeout = _configuration.Timeout;
-        request.TransferEncoding = _configuration.TransferEncoding;
-        request.UserAgent = _configuration.UserAgent;
+        var msg = new HttpRequestMessage(HttpMethod.Get, Address);
+        msg.Version = HttpVersion.Version11;
+        msg.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
 
-        if (_configuration.Credentials != null)
+        if (_configuration.Headers != null)
         {
-            request.Credentials = _configuration.Credentials;
+            foreach (string key in _configuration.Headers.AllKeys)
+            {
+                if (string.IsNullOrEmpty(key)) continue;
+                // Range 由探测自己控制，配置里混进来的不能覆盖。
+                if (string.Equals(key, "Range", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(key, "Host", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(key, "Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+                msg.Headers.TryAddWithoutValidation(key, _configuration.Headers[key]);
+            }
         }
+        if (!string.IsNullOrEmpty(_configuration.Accept))
+            msg.Headers.TryAddWithoutValidation("Accept", _configuration.Accept);
+        if (!string.IsNullOrEmpty(_configuration.Referer))
+            msg.Headers.TryAddWithoutValidation("Referer", _configuration.Referer);
+        if (!string.IsNullOrEmpty(_configuration.UserAgent))
+            msg.Headers.TryAddWithoutValidation("User-Agent", _configuration.UserAgent);
         if (_configuration.IfModifiedSince.HasValue)
         {
-            request.IfModifiedSince = _configuration.IfModifiedSince.Value;
+            msg.Headers.TryAddWithoutValidation("If-Modified-Since",
+                _configuration.IfModifiedSince.Value.ToUniversalTime().ToString("R"));
         }
 
-        return request;
-    }
-    public HttpWebRequest GetRequest()
-    {
-        return GetRequest(GetRequestMethod);
+        if (addRange) // to check the content range supporting
+            msg.Headers.TryAddWithoutValidation("Range", "bytes=0-0"); // first byte
+
+        return msg;
     }
 
     private async Task FetchResponseHeaders(bool addRange = true)
     {
-        try
+        if (_responseHeaders.Any())
         {
-            if (_responseHeaders.Any())
+            return;
+        }
+
+        // 与分片取流共用同一连接池（按 host 分池、代理代次自动跟随）：
+        // 探测建好的连接后续分片直接复用，省一轮 TCP+TLS 握手。
+        // 连接上限不指定（0）：池已有更大预算时保持，探测不降预算。
+        using (HttpConnectionPools.Lease lease = HttpConnectionPools.Acquire(
+            Address.Host, 0, _configuration.Timeout, _configuration.AllowAutoRedirect))
+        using (HttpRequestMessage msg = BuildProbeMessage(addRange))
+        using (HttpResponseMessage response = await HttpChunkTransport.SendForHeadersAsync(
+            lease.Client, msg, _configuration.Timeout, System.Threading.CancellationToken.None)
+            .ConfigureAwait(false))
+        {
+            int status = (int)response.StatusCode;
+
+            // 416：服务端不接受 Range 0-0（空文件/区间不合法的 CDN 常见）。
+            // 与旧版语义一致：允许重定向的配置下去掉 Range 重探一次，
+            // 拿 Content-Length 兜底判大小；否则按错误状态抛出。
+            if (status == 416 && addRange && _configuration.AllowAutoRedirect)
             {
+                await FetchResponseHeaders(addRange: false).ConfigureAwait(false);
                 return;
             }
 
-            HttpWebRequest request = GetRequest();
+            // 非 2xx/3xx 一律抛带状态码的 HttpRequestException，与旧版
+            // 「错误状态抛异常」的调用方语义兼容（GetFileSize 上抛给
+            // FusionDownloader 按状态码分类换链/重试）。消息里带
+            // 「HTTP 403」字样，旧的字符串分类兜底也能认。
+            if (status >= 400)
+            {
+                throw new HttpRequestException(
+                    "HTTP " + status + " " + response.ReasonPhrase,
+                    null, response.StatusCode);
+            }
 
-            if (addRange) // to check the content range supporting
-                request.AddRange(0, 0); // first byte
+            // 重定向后把 Address 更新成最终地址：后续分片直接打最终
+            // 节点，不必每个分片都再付一次 302 往返。
+            Uri finalUri = response.RequestMessage != null
+                ? response.RequestMessage.RequestUri
+                : null;
+            if (finalUri != null && !finalUri.Equals(Address))
+            {
+                Address = finalUri;
+            }
+            else if (!_configuration.AllowAutoRedirect
+                && status >= 300 && status < 400
+                && response.Headers.Location != null)
+            {
+                // 不跟随重定向时旧版也会把 Address 换成 Location 再缓存
+                // 这次响应头，保持一致（相对地址按当前 Address 解析）。
+                Address = new Uri(Address, response.Headers.Location);
+            }
 
-            using WebResponse response = await request.GetResponseAsync().ConfigureAwait(false);
-            EnsureResponseAddressIsSameWithOrigin(response);
-            if (response?.SupportsHeaders == true)
-            {
-                foreach (string headerKey in response.Headers.AllKeys)
-                {
-                    string headerValue = response.Headers[headerKey];
-                    _responseHeaders.Add(headerKey, headerValue);
-                }
-            }
-        }
-        catch (WebException exp) when (_configuration.AllowAutoRedirect &&
-                                       exp.Response is HttpWebResponse response &&
-                                       response.SupportsHeaders &&
-                                       (response.StatusCode == HttpStatusCode.Found ||
-                                       response.StatusCode == HttpStatusCode.Moved ||
-                                       response.StatusCode == HttpStatusCode.MovedPermanently ||
-                                       response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable))
-        {
-            if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
-            {
-                await FetchResponseHeaders(addRange: false).ConfigureAwait(false);
-            }
-            else if (EnsureResponseAddressIsSameWithOrigin(exp.Response) == false)
-            {
-                // Read the response to see if we have the redirected url
-                await FetchResponseHeaders().ConfigureAwait(false);
-            }
+            // 合并 response 头与 content 头缓存：Content-Length /
+            // Content-Range / Content-Disposition / Last-Modified 在
+            // content 头里，ETag / Accept-Ranges 在 response 头里，
+            // 只看一边都会漏。键大小写不敏感，值多值时逗号合并，
+            // 与旧版 WebHeaderCollection 的口径一致。
+            CacheHeaders(response.Headers);
+            CacheHeaders(response.Content.Headers);
         }
     }
 
-    private bool EnsureResponseAddressIsSameWithOrigin(WebResponse response)
+    private void CacheHeaders(System.Net.Http.Headers.HttpHeaders headers)
     {
-        var redirectUri = GetRedirectUrl(response);
-        if (redirectUri.Equals(Address) == false)
+        foreach (KeyValuePair<string, IEnumerable<string>> header in headers)
         {
-            Address = redirectUri;
-            return false;
+            _responseHeaders[header.Key] = string.Join(", ", header.Value);
         }
-
-        return true;
-    }
-
-    public Uri GetRedirectUrl(WebResponse response)
-    {
-        // https://github.com/dotnet/runtime/issues/23264
-        var redirectLocation = response?.Headers["location"];
-        if (string.IsNullOrWhiteSpace(redirectLocation) == false)
-        {
-            return new Uri(redirectLocation);
-        }
-        else if (response?.ResponseUri != null)
-        {
-            return response.ResponseUri;
-        }
-
-        return Address;
     }
 
     /// <summary>
@@ -370,9 +372,9 @@ public class Request
                 }
             }
         }
-        catch (WebException)
+        catch (HttpRequestException)
         {
-            // No matter in this point
+            // No matter in this point（探测失败就退回从 URL 猜文件名）
         }
 
         return null;

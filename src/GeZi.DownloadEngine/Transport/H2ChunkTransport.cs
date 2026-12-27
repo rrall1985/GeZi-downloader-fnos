@@ -834,7 +834,7 @@ namespace GeZi.DownloadEngine.Transport
                 if (!string.IsNullOrEmpty(request.IfRange))
                     req.Headers.TryAddWithoutValidation("If-Range", request.IfRange);
 
-                // h1 通道由 HttpWebRequest 补这个头，h2 这边要自己写。
+                // h1 通道不带 Accept（与旧版取流一致），h2 这边显式写 */*。
                 req.Headers.TryAddWithoutValidation("Accept", "*/*");
 
                 if (request.ExtraHeaders != null)

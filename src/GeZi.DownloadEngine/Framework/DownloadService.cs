@@ -656,7 +656,7 @@ public class DownloadService : AbstractDownloadService
     /// <para>
     /// 只把**后续请求**的地址换掉 —— <see cref="Request.Redirect"/> 改的是模板请求，
     /// 每个分片发起下一次 Range 时才读它；已经在飞的那条连接用它自己建好的
-    /// <c>HttpWebRequest</c>，把手里的分片下完自然结束。
+    /// 请求消息，把手里的分片下完自然结束。
     /// </para>
     /// <para>
     /// 🚨 为什么需要它：`FusionDownloader` 的降速自愈原来是 `CancelAsync()` 把整个

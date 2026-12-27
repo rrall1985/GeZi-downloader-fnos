@@ -14,6 +14,7 @@
 using System;
 using System.Net;
 using System.Net.Http;
+using System.Threading;
 
 namespace GeZi.Core.Support
 {
@@ -28,8 +29,9 @@ namespace GeZi.Core.Support
     /// 直连根本出不去，程序完全不可用。所以这里提供一个**显式开关**，
     /// 由设置页控制（<c>AppSettings.UseSystemProxy</c>）。
     /// ⚠️ 默认 **false = 直连**，与旧版本行为完全一致（零回归）。
-    /// ⚠️ 开关只影响**此后新建**的 HttpClientHandler；已发起的请求不受影响，
-    ///    所以改完设置后要新建任务 / 重新登录才会走新路径。
+    /// ⚠️ 开关只影响**此后新建**的 handler；已发起的请求不受影响。
+    ///    下载连接池按 <see cref="ProxyGeneration"/> 分池，改完设置后
+    ///    新分片请求自动走新代理；API 层长驻 handler 要新建任务 / 重新登录。
     /// </summary>
     public static class NetworkOptions
     {
@@ -40,6 +42,20 @@ namespace GeZi.Core.Support
         private static volatile IWebProxy _explicitProxy;
         private static volatile string _explicitMode = "";
 
+        // 代理代次：代理配置真正变化时递增。连接池（HttpConnectionPools）
+        // 把代次编进池键，于是改完设置后新请求自动落到按新代理建的池，
+        // 旧池在飞请求不受影响、闲置后释放 —— 不必重启、也不必等新任务。
+        // 同值重复注入（ApplyToRuntime 在启动/保存设置时都会调）不递增，
+        // 否则每次保存设置都把连接池打回重建、空付一轮握手。
+        private static int _proxyGeneration;
+        private static volatile string _explicitFingerprint = "";
+
+        /// <summary>当前代理代次（只增不减；连接池分池用）。</summary>
+        public static int ProxyGeneration
+        {
+            get { return Volatile.Read(ref _proxyGeneration); }
+        }
+
         /// <summary>
         /// 配置显式代理。mode=none 强制直连；system 跟随环境变量/系统代理；
         /// http/socks5 用给定主机端口与可选凭据。只影响此后新建的 handler，
@@ -49,6 +65,12 @@ namespace GeZi.Core.Support
             string username, string password)
         {
             mode = (mode ?? "none").Trim().ToLowerInvariant();
+            // 指纹只在内存里比对「这次注入与上次是否相同」，不进日志。
+            string fingerprint = mode + "|" + (host ?? "").Trim() + "|" + port
+                + "|" + (username ?? "") + "|" + (password ?? "");
+            bool changed = !string.Equals(fingerprint, _explicitFingerprint,
+                StringComparison.Ordinal);
+            _explicitFingerprint = fingerprint;
             _explicitMode = mode;
             if (mode == "http" || mode == "socks5")
             {
@@ -62,6 +84,8 @@ namespace GeZi.Core.Support
             {
                 _explicitProxy = null;
             }
+            if (changed)
+                Interlocked.Increment(ref _proxyGeneration);
             ApplyGlobal();
         }
 
@@ -77,7 +101,11 @@ namespace GeZi.Core.Support
             get { return _useSystemProxy; }
             set
             {
-                _useSystemProxy = value;
+                if (_useSystemProxy != value)
+                {
+                    _useSystemProxy = value;
+                    Interlocked.Increment(ref _proxyGeneration);
+                }
                 ApplyGlobal();
             }
         }
@@ -86,11 +114,10 @@ namespace GeZi.Core.Support
         /// 显式直连用的代理对象：<see cref="IWebProxy.IsBypassed"/> 恒 <c>true</c>，等价于"不走代理"。
         ///
         /// <para>
-        /// 为什么不直接给 <see cref="System.Net.HttpWebRequest.Proxy"/> 赋 <c>null</c>：
-        /// 该属性的文档明确写着赋 <c>null</c> 会抛 <see cref="ArgumentNullException"/>；
-        /// 官方推荐的直连写法是 <c>GlobalProxySelection.GetEmptyWebProxy()</c>，
-        /// 但那个 API 已被标记过时（会产生编译警告，项目要求 0 警告）。
-        /// 这里用一个等价的最小实现。
+        /// 为什么不用 <c>null</c> 表示直连：handler 的 <c>Proxy</c> 为 <c>null</c> 且
+        /// <c>UseProxy=true</c> 时会回落到进程默认代理（系统代理），不是直连；
+        /// 而默认代理本身也需要一个「恒直连」的对象来钉死（见 <see cref="ApplyGlobal"/>）。
+        /// 这里用一个最小实现同时满足两处。
         /// </para>
         /// </summary>
         private sealed class DirectProxy : IWebProxy
@@ -143,19 +170,23 @@ namespace GeZi.Core.Support
         }
 
         /// <summary>
-        /// 把当前开关应用到**进程级**默认代理（<see cref="WebRequest.DefaultWebProxy"/>）。
+        /// 把当前开关应用到**进程级**默认代理（<see cref="WebRequest.DefaultWebProxy"/>，
+        /// .NET 10 上即 <c>HttpClient.DefaultProxy</c>）。
         ///
         /// <para>
-        /// 🚨 这是最后一道兜底：<see cref="HttpWebRequest"/> 与 <see cref="System.Net.Http.HttpClientHandler"/>
-        /// 在 <c>Proxy</c> 属性为 <c>null</c> 时，都会去读 <see cref="WebRequest.DefaultWebProxy"/>；
-        /// 而该属性默认就是 Windows 系统代理。只要有一处忘记调 <see cref="ApplyTo(HttpWebRequest)"/> /
-        /// <see cref="ApplyTo(System.Net.Http.HttpClientHandler)"/>，系统代理就会从那里渗进来。
-        /// 这里一次性把全局默认值钉死，漏网的新代码也会跟随这个结果。
+        /// 🚨 这是最后一道兜底，0.0.6 迁移后仍然保留：任何漏调
+        /// <see cref="ApplyTo(System.Net.Http.HttpClientHandler)"/> /
+        /// <see cref="ApplyTo(SocketsHttpHandler)"/> 的 handler，只要
+        /// <c>UseProxy</c> 保持默认 <c>true</c> 且 <c>Proxy</c> 为 <c>null</c>，
+        /// 就会回落到这个进程默认代理 —— 默认值是系统代理（环境变量/系统设置），
+        /// 本机代理软件会从那里渗进来劫持/限速 CDN 请求并改变 TLS 指纹。
+        /// 这里一次性把全局默认值钉成当前策略，漏网的新代码也跟随这个结果。
+        /// 已显式配置过的 handler（下载连接池、各网盘 API 层）不读它，不受影响。
         /// </para>
         ///
         /// <para>
-        /// 启动时调一次；<see cref="UseSystemProxy"/> 的 setter 也会自动调它，
-        /// 所以设置页改完开关立刻生效。
+        /// 启动时调一次；<see cref="ConfigureProxy"/> 与 <see cref="UseSystemProxy"/>
+        /// 的 setter 也会自动调它，所以设置页改完开关立刻生效。
         /// </para>
         /// </summary>
         public static void ApplyGlobal()
@@ -168,33 +199,6 @@ namespace GeZi.Core.Support
             {
                 // 绝不让代理配置把程序变成不可用。
                 try { WebRequest.DefaultWebProxy = DirectProxy.Instance; } catch { }
-            }
-        }
-
-        /// <summary>
-        /// 按当前开关给 <see cref="System.Net.HttpWebRequest"/> 配置代理。
-        /// 语义与 <see cref="ApplyTo(System.Net.Http.HttpClientHandler)"/> 完全一致。
-        ///
-        /// <para>
-        /// 🚨 为什么必须调：<c>HttpWebRequest</c> 在 <c>Proxy</c> 属性未设置时，
-        /// 会**继承 Windows「Internet 选项」里的系统代理**（微软官方文档原文）。
-        /// 本机的代理软件常把 CDN 请求劫持/限速，还会改变 TLS ClientHello 指纹
-        /// 触发夸克/UC 的 WAF —— 表现就是"域名能解析但下不动"。
-        /// </para>
-        /// </summary>
-        public static void ApplyTo(HttpWebRequest request)
-        {
-            if (request == null)
-                return;
-
-            try
-            {
-                request.Proxy = ResolveProxy();
-            }
-            catch
-            {
-                // 绝不让代理配置把下载变成不可用。
-                try { request.Proxy = DirectProxy.Instance; } catch { }
             }
         }
 

@@ -129,7 +129,7 @@ internal class ChunkDownloader
             return await Download(downloadRequest, pause, cancelToken).ConfigureAwait(false);
         }
         // 🚨🚨 2026-11-07 修「主动暂停/删除却刷几十条 [critical] 分片 N 发生致命错误」：
-        //   取消时 HTTP 层抛的可能是 WebException / IOException，不是 TaskCanceledException，
+        //   取消时 HTTP 层抛的可能是 HttpRequestException / IOException，不是 TaskCanceledException，
         //   会穿过上面两个具体的 catch 落到最下面的兜底 catch，被打成「致命错误」并 throw。
         //   175 条连接同时取消 = 175 条 critical 日志，纯噪音且刷屏卡顿。
         //   正解：**任何**异常只要取消已请求，就静默重抛（不打日志、不重试、不计失败）。
@@ -265,8 +265,8 @@ internal class ChunkDownloader
         _logger?.LogDebug($"开始下载分片 {Chunk.Id}");
         if (Chunk.IsDownloadCompleted() == false)
         {
-            // 取流走 IChunkTransport：默认 SChannel（HttpWebRequest），
-            // UC 换成 OpenSSL —— 它的 CDN 会按 TLS ClientHello 指纹拒绝 SChannel。
+            // 取流走 IChunkTransport：默认 HttpClient 连接池（HTTP/1.1），
+            // UC 换成 OpenSSL —— 它的 CDN 会按 TLS ClientHello 指纹拒绝系统 TLS。
             ChunkRequest chunkRequest = BuildChunkRequest(downloadRequest);
             using (ChunkResponse response = await _transport.OpenAsync(chunkRequest, cancelToken).ConfigureAwait(false))
             {
@@ -360,7 +360,13 @@ internal class ChunkDownloader
                 }
                 else
                 {
-                    throw new WebException($"Download response status of the chunk {Chunk.Id} was {response.StatusCode}");
+                    // 0.0.6：状态码异常统一成带 StatusCode 的 HttpRequestException。
+                    // IsMomentumError / RetryPolicy.IsTransportIo 都认它（走退避重试），
+                    // FusionDownloader.ClassifyLinkError 直接读 StatusCode 判换链，
+                    // 不再依赖旧版异常类型与消息解析。消息保留 HTTP 状态码字样兜底。
+                    throw new System.Net.Http.HttpRequestException(
+                        $"Download response status of the chunk {Chunk.Id} was HTTP {response.StatusCode}",
+                        null, (System.Net.HttpStatusCode)response.StatusCode);
                 }
             }
         }
@@ -417,6 +423,12 @@ internal class ChunkDownloader
         chunkRequest.TimeoutMs = _configuration.RequestConfiguration != null
             ? _configuration.RequestConfiguration.Timeout
             : 30000;
+
+        // 🚨 连接上限必须按真实并发透传：池的 MaxConnectionsPerServer
+        // 只增不减地跟随这个值。以前这里没传（0），靠探测请求顺带把
+        // 全局池上限抬上去 —— 多直链分池后备用链的池永远停在默认 64，
+        // 并发再高也被卡在 64 条 TCP。
+        chunkRequest.ConnectionLimit = _configuration.ParallelCount;
 
         RequestConfiguration cfg = downloadRequest.Configuration;
         if (cfg != null)

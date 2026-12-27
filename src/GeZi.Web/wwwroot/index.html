@@ -269,8 +269,11 @@
         <h2 class="settings-title">网络与下载</h2>
 
         <div class="set-row">
-          <div class="set-label">默认保存子目录<span>相对 NAS 下载目录，留空为下载目录根</span></div>
-          <input id="setDownloadSubdir" class="input set-control" type="text" placeholder="留空 = 下载目录根" autocomplete="off">
+          <div class="set-label">默认保存子目录<span>相对 NAS 下载目录，留空为下载目录根；可点「浏览…」选择，也可手填</span></div>
+          <div class="inline-row set-dir">
+            <input id="setDownloadSubdir" class="input" type="text" placeholder="留空 = 下载目录根" autocomplete="off">
+            <button id="browseDirBtn" class="btn secondary" type="button">浏览…</button>
+          </div>
         </div>
         <div class="set-row">
           <div class="set-label">同时下载任务数<span>1~16，机械盘建议 1~2</span></div>
@@ -582,6 +585,30 @@
     <div class="modal-actions path-actions">
       <button id="copyPathBtn" class="btn solid sm" type="button">复制完整路径</button>
       <button id="copyDirBtn" class="btn secondary sm" type="button">复制所在目录</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════ 保存目录选择弹窗（设置页浏览下载目录） ══════ -->
+<div class="modal-mask hidden" id="dirModal">
+  <div class="modal modal-wide">
+    <div class="modal-head">
+      <h2>选择保存目录</h2>
+      <button class="modal-close" id="closeDirBtn" title="关闭">×</button>
+    </div>
+    <div class="breadcrumb" id="dirCrumbs"></div>
+    <div class="path-label">当前目录（NAS 路径）</div>
+    <div class="path-value" id="dirDisplayPath">—</div>
+    <div class="file-list dir-list" id="dirList"></div>
+    <div class="dir-mkdir-row">
+      <input id="dirNewName" class="input" type="text" placeholder="新文件夹名称" autocomplete="off" maxlength="128">
+      <button id="dirMkdirBtn" class="btn secondary" type="button">新建文件夹</button>
+    </div>
+    <div class="dir-foot">
+      <button id="dirUpBtn" class="btn ghost" type="button">返回上级</button>
+      <span class="dl-spacer"></span>
+      <button id="cancelDirBtn" class="btn ghost" type="button">取消</button>
+      <button id="confirmDirBtn" class="btn solid" type="button">选择此目录</button>
     </div>
   </div>
 </div>

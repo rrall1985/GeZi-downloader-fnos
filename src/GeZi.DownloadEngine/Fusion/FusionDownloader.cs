@@ -1258,8 +1258,8 @@ namespace GeZi.DownloadEngine
                 Timeout = 15000,
                 RequestConfiguration = request,
                 Planner = AdaptiveChunkPlanner.Instance,
-                // UC 的 CDN 按 TLS ClientHello 指纹拦 SChannel，必须走 OpenSSL 桥；
-                // 其余网盘的 CDN 不查指纹，走原生 HttpWebRequest 更快。
+                // UC 的 CDN 按 TLS ClientHello 指纹拦系统 TLS，必须走 OpenSSL 桥；
+                // 其余网盘的 CDN 不查指纹，走默认 HttpClient 连接池（HTTP/1.1）。
                 Transport = job.UseH2
                     ? (IChunkTransport)H2ChunkTransport.Instance
                     : job.UseOpenSsl
@@ -1505,7 +1505,9 @@ namespace GeZi.DownloadEngine
         /// <summary>
         /// 从异常里判出「是不是签名过期」。
         /// <para>
-        /// 🚨 优先看 <see cref="System.Net.WebException.Response"/> 的状态码（最可靠），
+        /// 🚨 优先看异常链上 <see cref="System.Net.Http.HttpRequestException.StatusCode"/>
+        /// （0.0.6 起探测与分片状态码异常都带它，最可靠），其次旧版
+        /// <see cref="System.Net.WebException.Response"/>（其他通道兜底），
         /// 拿不到再退回解析消息里的 <c>HTTP 4xx</c>。
         /// 绝不能只做字符串包含判断 —— 那会把「文件不存在(404)」也当成可自愈。
         /// </para>
@@ -1531,13 +1533,36 @@ namespace GeZi.DownloadEngine
             }
 
             int code = 0;
-            var we = ex as System.Net.WebException;
-            if (we != null && we.Response != null)
+            // 异常可能被 WhenAll 的 AggregateException 包过一层，
+            // 沿链往里找带状态码的那一层。
+            for (Exception cur = ex; cur != null && code == 0; cur = cur.InnerException)
             {
-                var resp = we.Response as System.Net.HttpWebResponse;
-                if (resp != null)
+                var hre = cur as System.Net.Http.HttpRequestException;
+                if (hre != null && hre.StatusCode.HasValue)
                 {
-                    code = (int)resp.StatusCode;
+                    code = (int)hre.StatusCode.Value;
+                    break;
+                }
+                var we = cur as System.Net.WebException;
+                if (we != null && we.Response != null)
+                {
+                    var resp = we.Response as System.Net.HttpWebResponse;
+                    if (resp != null)
+                    {
+                        code = (int)resp.StatusCode;
+                    }
+                }
+                var agg = cur as AggregateException;
+                if (agg != null && agg.InnerExceptions.Count > 0)
+                {
+                    // AggregateException 的 InnerException 只是第一个子异常，
+                    // 其余子异常也要看（多分片同时撞 403 时状态码在里面）。
+                    foreach (Exception inner in agg.InnerExceptions)
+                    {
+                        LinkRefreshReason innerReason = ClassifyLinkError(inner);
+                        if (innerReason != LinkRefreshReason.None)
+                            return innerReason;
+                    }
                 }
             }
 
@@ -1888,7 +1913,46 @@ namespace GeZi.DownloadEngine
 
         /// <summary>把异常翻译成用户看得懂的一句话（避免把英文堆栈丢到界面上）。</summary>
         private static string DescribeFailure(Exception ex)
-        {            var we = ex as System.Net.WebException;
+        {
+            // 0.0.6：默认通道与探测的状态码/连接异常都是 HttpRequestException。
+            // 有状态码按状态码说人话；没状态码说明根本没连上，看内层异常分类。
+            var hre = ex as System.Net.Http.HttpRequestException;
+            if (hre != null)
+            {
+                if (hre.StatusCode.HasValue)
+                {
+                    int code = (int)hre.StatusCode.Value;
+                    if (code == 401 || code == 403)
+                    {
+                        return string.Format("HTTP {0}：直链已失效或没有权限，请重新取链。", code);
+                    }
+                    if (code == 404 || code == 410)
+                    {
+                        return string.Format("HTTP {0}：文件在服务器上已不存在。", code);
+                    }
+                    return string.Format("HTTP {0}：{1}", code, hre.Message);
+                }
+                for (Exception cur = hre.InnerException; cur != null; cur = cur.InnerException)
+                {
+                    if (cur is TimeoutException)
+                        return "连接下载服务器超时，请稍后重试。";
+                    var sock = cur as System.Net.Sockets.SocketException;
+                    if (sock != null)
+                    {
+                        if (sock.SocketErrorCode == System.Net.Sockets.SocketError.HostNotFound
+                            || sock.SocketErrorCode == System.Net.Sockets.SocketError.NoData)
+                            return "域名解析失败，请检查网络或代理设置。";
+                        if (sock.SocketErrorCode == System.Net.Sockets.SocketError.TimedOut)
+                            return "连接下载服务器超时，请稍后重试。";
+                        return "无法连接下载服务器，请检查网络或代理设置。";
+                    }
+                    if (cur is System.Security.Authentication.AuthenticationException)
+                        return "TLS 握手失败，请检查系统时间或代理设置。";
+                }
+                return "下载失败：" + (string.IsNullOrEmpty(hre.Message) ? "网络错误" : hre.Message);
+            }
+
+            var we = ex as System.Net.WebException;
             if (we != null)
             {
                 if (we.Response != null)

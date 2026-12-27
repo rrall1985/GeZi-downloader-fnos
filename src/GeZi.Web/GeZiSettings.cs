@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using GeZi.Core.Support;
 
 namespace GeZi.Web;
@@ -71,8 +72,19 @@ public sealed class GeZiSettings
         if (DownloadSubdir.Contains("..") || Path.IsPathRooted(DownloadSubdir)
             || DownloadSubdir.Contains('\\'))
             throw new ArgumentException("下载子目录必须是下载根目录内的相对路径，不能包含 .. 或绝对路径");
+        // 归一化 "." 与空段（a/./b、a//b → a/b），与目录浏览的相对路径口径一致
+        DownloadSubdir = string.Join("/", DownloadSubdir.Split('/')
+            .Where(seg => seg.Length > 0 && seg != "."));
         // 复用下载路径穿越校验（相对根目录解析）
         DownloadManager.ResolveDownloadPath(DownloadSubdir);
+        // 已存在的子目录若是（或途经）指向根外的符号链接，拒绝保存，
+        // 否则下载会写出下载根；尚不存在的子目录允许保存，下载时再建。
+        string subFull = DownloadManager.ResolveDownloadPath(DownloadSubdir);
+        if (DownloadSubdir.Length > 0
+            && (Directory.Exists(subFull)
+                || new DirectoryInfo(subFull).LinkTarget != null))
+            DownloadDirBrowser.ResolveUnderRoot(
+                DownloadManager.DownloadRoot, DownloadSubdir);
 
         if (MaxBytesPerSecond < 0)
             throw new ArgumentException("全局限速不能为负数");

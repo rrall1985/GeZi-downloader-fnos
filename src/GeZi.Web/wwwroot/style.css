@@ -669,3 +669,18 @@ a.btn { text-decoration: none; }
   background: var(--surface-muted, var(--app-bg)); border-radius: 8px; padding: 8px 10px;
 }
 .path-actions { gap: 8px; }
+
+/* ── 保存目录选择（设置页浏览弹窗） ── */
+.set-dir { width: 340px; flex: none; }
+.set-dir .input { height: 36px; }
+.dir-list {
+  max-height: 300px; margin-top: 10px;
+  border: 1px solid var(--border); border-radius: 10px; padding: 6px;
+}
+.dir-item { cursor: pointer; }
+.dir-item.inaccessible { cursor: default; opacity: .55; }
+.dir-item .dir-tag { color: var(--warning); font-size: 12px; flex: none; }
+.dir-mkdir-row { display: flex; gap: 8px; margin-top: 12px; }
+.dir-mkdir-row .input { flex: 1; min-width: 0; height: 36px; }
+.dir-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+@media (max-width: 760px) { .set-dir { width: 100%; } }
