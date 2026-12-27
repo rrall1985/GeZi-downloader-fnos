@@ -1,5 +1,5 @@
 appname=gezi-downloader
-version=2.4.5
+version=2.4.6
 display_name=鸽子下载
 desc=夸克/UC/阿里云盘/迅雷云盘高并发多连接下载器，支持分享链接解析、免转存直链、断点续传
 maintainer=rrall1985
