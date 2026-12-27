@@ -7,7 +7,7 @@
       "protocol": "",
       "gatewayPrefix": "/app/gezi-downloader",
       "gatewaySocket": "app.sock",
-      "url": "/app/gezi-downloader",
+      "url": "/app/gezi-downloader/",
       "allUsers": true
     }
   }

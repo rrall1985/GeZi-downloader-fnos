@@ -61,22 +61,42 @@ builder.Services.AddSingleton<DownloadManager>();
 
 var app = builder.Build();
 
-string gatewayPrefix = Environment.GetEnvironmentVariable("GATEWAY_PREFIX") ?? "";
+string gatewayPrefix = (Environment.GetEnvironmentVariable("GATEWAY_PREFIX") ?? "").TrimEnd('/');
 string webPassword = Environment.GetEnvironmentVariable("GEZI_WEB_PASSWORD") ?? "";
 var qrSessions = new ConcurrentDictionary<string, LoginQrService>();
 
-// 统一网关路径前缀剥离 + 独立端口鉴权
+// 入口路径恰等于网关前缀（无末尾斜杠）时必须 301 到带斜杠的地址：
+// index.html / app.js 用相对路径引用 style.css、api/...，浏览器以当前
+// 文档 URL 为基准解析；无斜杠时基准是 /app/，资源请求会逃出网关前缀
+// 落到飞牛系统 UI（表现为打开套件却跳到飞牛自己的界面）。
+// 仅对 GET/HEAD 重定向，避免改变 POST 等请求的语义。
+if (!string.IsNullOrWhiteSpace(gatewayPrefix))
+{
+    app.Use(async (ctx, next) =>
+    {
+        if (ctx.Request.Path.Equals(gatewayPrefix, StringComparison.OrdinalIgnoreCase)
+            && (HttpMethods.IsGet(ctx.Request.Method) || HttpMethods.IsHead(ctx.Request.Method)))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status301MovedPermanently;
+            ctx.Response.Headers.Location =
+                gatewayPrefix + "/" + ctx.Request.QueryString.ToString();
+            return;
+        }
+        await next();
+    });
+
+    // 用 PathBase 剥离网关前缀，而不是在中间件里改 Request.Path：
+    // 最小托管下端点路由在用户中间件之前就已按原始路径选好端点，
+    // 事后改 Path 不会重新匹配，/app/gezi-downloader/api/* 会全部 404
+    // （静态文件按执行时路径匹配，所以页面能开、接口全挂）。
+    // UsePathBase 必须在 UseRouting 之前；显式调用 UseRouting 固定顺序。
+    app.UsePathBase(gatewayPrefix);
+    app.UseRouting();
+}
+
+// 独立端口鉴权
 app.Use(async (ctx, next) =>
 {
-    if (!string.IsNullOrWhiteSpace(gatewayPrefix)
-        && ctx.Request.Path.StartsWithSegments(gatewayPrefix, out var rest))
-    {
-        // 关键：入口 url 不带末尾斜杠时（/app/gezi-downloader），剥离前缀后路径为空，
-        // 会被静态文件中间件当作"缺斜杠的目录"而 301 跳到站点根 → 在飞牛里打开变成桌面。
-        // 必须把空路径归一化为 "/"，直接返回应用首页。
-        ctx.Request.Path = string.IsNullOrEmpty(rest.Value) ? "/" : rest;
-    }
-
     // 网关已校验 NAS 登录态，通过可信 Header 传递用户身份
     bool fromGateway = ctx.Request.Headers.ContainsKey("X-Trim-Userid");
     if (!fromGateway && !string.IsNullOrEmpty(webPassword))

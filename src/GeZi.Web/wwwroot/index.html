@@ -3,6 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+// 双保险：服务端已对无斜杠的网关入口做 301，但若文档仍以无斜杠 URL 打开
+// （旧入口缓存等），相对资源（style.css / app.js / api/...）会按父目录解析、
+// 逃出网关前缀。这里在加载任何资源前按当前路径注入 <base>：末段不含 '.'
+// 时视为应用根目录补斜杠，含 '.'（如 index.html）时取其所在目录。
+// 独立端口模式下路径为 / 或 /index.html，base 为 /，行为不变。
+(function () {
+  var p = location.pathname;
+  if (!p.endsWith('/')) {
+    var last = p.slice(p.lastIndexOf('/') + 1);
+    p = last.indexOf('.') >= 0 ? p.slice(0, p.lastIndexOf('/') + 1) : p + '/';
+  }
+  var b = document.createElement('base');
+  b.href = p;
+  document.head.appendChild(b);
+})();
+</script>
 <title>鸽子下载</title>
 <link rel="icon" href="logo.png">
 <link rel="stylesheet" href="style.css">
