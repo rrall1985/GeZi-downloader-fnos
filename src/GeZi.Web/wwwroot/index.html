@@ -479,7 +479,7 @@
       <div class="card settings-card">
         <h2 class="settings-title">使用教程</h2>
         <ol class="about-list">
-          <li>在「登录」页添加网盘账号（夸克可扫码登录，其余粘贴凭据）。</li>
+          <li>在「登录」页添加网盘账号（夸克 / UC / 阿里云盘可扫码登录，迅雷可短信或账号密码登录）。</li>
           <li>在「下载」页粘贴分享链接，点「解析」，勾选文件后「下载选中」。</li>
           <li>在「任务」页查看进度，可暂停 / 继续 / 取消；服务重启后中断任务可续传。</li>
           <li>文件下载到 NAS 的 downloads 共享目录，可在文件管理里直接查看。</li>
@@ -544,15 +544,86 @@
   </div>
 </div>
 
-<!-- ══════ 扫码登录弹窗 ══════ -->
+<!-- ══════ 扫码登录弹窗（夸克 / UC / 阿里云盘共用） ══════ -->
 <div class="modal-mask hidden" id="qrModal">
   <div class="modal">
     <div class="modal-head">
-      <h2>夸克扫码登录</h2>
+      <h2 id="qrTitle">扫码登录</h2>
       <button class="modal-close" id="closeQrBtn" title="关闭">×</button>
     </div>
     <div class="qr-box" id="qrCanvas"></div>
     <div class="qr-status" id="qrStatus">正在获取二维码…</div>
+    <div class="modal-actions">
+      <button id="qrRefreshBtn" class="btn ghost sm hidden">重新获取二维码</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════ 迅雷登录弹窗（短信 / 账号密码） ══════ -->
+<div class="modal-mask hidden" id="xunleiModal">
+  <div class="modal modal-wide">
+    <div class="modal-head">
+      <h2>迅雷云盘登录</h2>
+      <button class="modal-close" id="closeXunleiBtn" title="关闭">×</button>
+    </div>
+    <div class="login-tabs">
+      <button class="login-tab active" id="xlTabSms" type="button">短信登录</button>
+      <button class="login-tab" id="xlTabPassword" type="button">账号密码</button>
+    </div>
+
+    <div id="xlSmsForm">
+      <div class="field">
+        <label for="xlMobile">手机号</label>
+        <div class="inline-row">
+          <input id="xlMobile" class="input" type="tel" inputmode="numeric"
+                 placeholder="11 位手机号" autocomplete="tel">
+          <button id="xlSendCodeBtn" class="btn secondary" type="button">发送验证码</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="xlCode">短信验证码</label>
+        <input id="xlCode" class="input" type="text" inputmode="numeric"
+               placeholder="输入短信验证码" autocomplete="one-time-code">
+      </div>
+      <button id="xlSmsLoginBtn" class="btn solid login-submit" type="button">登录</button>
+    </div>
+
+    <div id="xlPasswordForm" class="hidden">
+      <div class="field">
+        <label for="xlAccount">迅雷账号（手机号 / 邮箱 / 用户名）</label>
+        <input id="xlAccount" class="input" type="text" autocomplete="username">
+      </div>
+      <div class="field">
+        <label for="xlPassword">密码（只用于本次登录，不保存）</label>
+        <input id="xlPassword" class="input" type="password" autocomplete="current-password">
+      </div>
+      <button id="xlPasswordLoginBtn" class="btn solid login-submit" type="button">登录</button>
+    </div>
+
+    <div class="login-status" id="xlStatus"></div>
+
+    <!-- 安全验证引导向导：官方页完成验证后重试，或手动粘贴兜底 -->
+    <div class="verify-guide hidden" id="xlVerifyGuide">
+      <div class="verify-guide-title">迅雷要求安全验证</div>
+      <ol>
+        <li>打开 <a href="https://pan.xunlei.com" target="_blank" rel="noopener">迅雷云盘官方页</a>，登录同一账号并完成滑块 / 安全验证；</li>
+        <li>验证通过后回到这里，重新发送验证码或再次点「登录」；</li>
+        <li>仍被拦截时，用下面的手动粘贴兜底（粘贴浏览器 Cookie 串会自动识别）。</li>
+      </ol>
+    </div>
+
+    <div class="paste-fallback">
+      <button id="xlPasteToggle" class="btn ghost sm" type="button">手动粘贴登录态（兜底）</button>
+      <div id="xlPasteBox" class="hidden">
+        <div class="field">
+          <label for="xlPasteText">粘贴 pan.xunlei.com 的 Cookie 串或 Authorization 头</label>
+          <textarea id="xlPasteText" class="input paste-area" rows="3"
+            placeholder="pan_token=…; deviceid=div101.…（会自动识别）"></textarea>
+        </div>
+        <div class="hint" id="xlPasteHint"></div>
+        <button id="xlPasteSaveBtn" class="btn secondary" type="button">识别并保存</button>
+      </div>
+    </div>
   </div>
 </div>
 

@@ -194,6 +194,9 @@ namespace GeZi.Providers.Xunlei
 
             if (!(errorCode.Length == 0 || errorCode == "0") || !(error.Length == 0 || error == "success"))
             {
+                if (IsVerificationRequired(res))
+                    throw new XunleiVerificationRequiredException(
+                        "迅雷要求安全验证（滑块/人工审核），短信未能发出。");
                 LastError = Describe(res, "短信发送失败，请稍后重试。");
                 return false;
             }
@@ -439,11 +442,12 @@ namespace GeZi.Providers.Xunlei
 
             if (!(errorCode == "0" || errorCode.Length == 0 || error == "success") || sessionId.Length == 0)
             {
-                if (error == "review_panel" || errorCode == "1007" || verifyType.Length > 0)
+                if (error == "review_panel" || errorCode == "1007" || verifyType.Length > 0
+                    || IsVerificationRequired(login))
                 {
-                    LastError = "迅雷要求安全验证：请在官方页面完成验证后再试。"
-                                + Describe(login, "");
-                    return null;
+                    // 不自动过滑块：抛给界面走引导式向导（官方页验证后重试/手动粘贴兜底）。
+                    LastError = "迅雷要求安全验证：请在官方页面完成验证后再试。";
+                    throw new XunleiVerificationRequiredException(LastError);
                 }
                 LastError = Describe(login, "登录失败，请检查账号、密码或验证码。");
                 return null;
@@ -478,6 +482,11 @@ namespace GeZi.Providers.Xunlei
             string captchaToken = PanJson.AsString(PanJson.Get(captchaRes, "captcha_token")) ?? "";
             if (captchaToken.Length == 0)
             {
+                if (IsVerificationRequired(captchaRes))
+                {
+                    LastError = "迅雷要求完成滑块/安全验证后才能登录。";
+                    throw new XunleiVerificationRequiredException(LastError);
+                }
                 LastError = Describe(captchaRes, "安全验证初始化失败，请重试。");
                 return null;
             }
@@ -553,6 +562,25 @@ namespace GeZi.Providers.Xunlei
                     return obj;
                 }
             }
+        }
+
+        /// <summary>
+        /// 响应是否在要求安全验证（滑块/人工审核）。只看服务端明确信号，
+        /// 不靠猜：review_panel / 1007 / verifyType / 带验证 URL。
+        /// </summary>
+        public static bool IsVerificationRequired(object res)
+        {
+            if (res == null)
+                return false;
+            string error = PanJson.AsString(PanJson.Get(res, "error")) ?? "";
+            string errorCode = PanJson.AsString(PanJson.Get(res, "errorCode"))
+                               ?? PanJson.AsString(PanJson.Get(res, "error_code")) ?? "";
+            string verifyType = PanJson.AsString(PanJson.Get(res, "verifyType")) ?? "";
+            string url = PanJson.AsString(PanJson.Get(res, "url")) ?? "";
+            return error == "review_panel" || errorCode == "1007"
+                || verifyType.Length > 0
+                || url.IndexOf("verify", StringComparison.OrdinalIgnoreCase) >= 0
+                || url.IndexOf("captcha", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>把服务端的错误字段拼成一句人话。</summary>

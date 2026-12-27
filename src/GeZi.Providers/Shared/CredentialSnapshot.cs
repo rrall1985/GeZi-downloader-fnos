@@ -21,7 +21,8 @@ namespace GeZi.Providers.Shared
     /// 合并进会话（CookieStr）、阿里 refresh_token 单次轮换与设备生成
     /// （RefreshToken/AccessToken/DeviceId/DevicePrivateKey）、迅雷
     /// captcha 自动申请与 device_id 更新（CaptchaToken/DeviceId）。
-    /// 迅雷 pan_token 在客户端内不可刷新（refresh_token 不在凭据模型里），
+    /// 迅雷账号登录的 refresh_token 可自动续期 pan_token（轮换后经
+    /// CredentialChanged 回写）；网页粘贴路线没有 refresh_token，
     /// 快照只带回原值，合并时不会产生变化。
     /// </summary>
     public static class CredentialSnapshot
@@ -48,6 +49,7 @@ namespace GeZi.Providers.Shared
                     return new PanCredential
                     {
                         PanToken = xunlei.PanToken,
+                        XunleiRefreshToken = xunlei.RefreshToken,
                         CaptchaToken = xunlei.CaptchaToken,
                         DeviceId = xunlei.DeviceId,
                     };

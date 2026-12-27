@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using GeZi.Core.Api;
 using GeZi.Core.Models;
@@ -16,6 +16,8 @@ using GeZi.Core.Support;
 using GeZi.Providers;
 using GeZi.Providers.Shared;
 using GeZi.Providers.Qr;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
 using GeZi.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -70,7 +72,9 @@ WebLog.Instance.Info("startup", "GeZi Web 服务启动");
 
 string gatewayPrefix = (Environment.GetEnvironmentVariable("GATEWAY_PREFIX") ?? "").TrimEnd('/');
 string webPassword = Environment.GetEnvironmentVariable("GEZI_WEB_PASSWORD") ?? "";
-var qrSessions = new ConcurrentDictionary<string, LoginQrService>();
+// 内嵌登录会话（服务端内存，过期清理）：扫码 5 分钟、迅雷短信 10 分钟
+var qrSessions = new ExpiringSessionStore<QrLoginSession>();
+var xunleiSmsSessions = new ExpiringSessionStore<XunleiSmsSession>();
 
 // 入口路径恰等于网关前缀（无末尾斜杠）时必须 301 到带斜杠的地址：
 // index.html / app.js 用相对路径引用 style.css、api/...，浏览器以当前
@@ -137,7 +141,7 @@ provider.Mappings[".js"] = "application/javascript; charset=utf-8";
 app.UseDefaultFiles(new DefaultFilesOptions { DefaultFileNames = { "index.html" } });
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = provider });
 
-string Version = "2.4.8-fnos";
+string Version = "0.0.3";
 
 app.MapGet("/api/status", (GeZiState state, DownloadManager mgr) => Results.Ok(new
 {
@@ -182,14 +186,34 @@ app.MapPost("/api/accounts", async (HttpContext ctx, GeZiState state) =>
         AliyunDeviceId = GetStr(root, "aliyunDeviceId"),
         AliyunDevicePrivateKey = GetStr(root, "aliyunDevicePrivateKey"),
         PanToken = GetStr(root, "panToken"),
+        XunleiRefreshToken = GetStr(root, "xunleiRefreshToken"),
         CaptchaToken = GetStr(root, "captchaToken"),
         DeviceId = GetStr(root, "deviceId"),
     };
+    string warning = "";
+    if (kind == PanKind.Xunlei && !string.IsNullOrWhiteSpace(cred.PanToken))
+    {
+        // 粘贴自动识别：整串 Cookie / 请求头里挑 pan_token、deviceid、captcha
+        var paste = LoginPasteParser.ParseXunleiPaste(cred.PanToken);
+        if (paste.HasPanToken && cred.PanToken.Trim() != paste.PanToken)
+            cred.PanToken = paste.PanToken;
+        if (string.IsNullOrEmpty(cred.DeviceId) && paste.DeviceId.Length > 0)
+            cred.DeviceId = paste.DeviceId;
+        if (string.IsNullOrEmpty(cred.CaptchaToken) && paste.CaptchaToken.Length > 0)
+            cred.CaptchaToken = paste.CaptchaToken;
+        if (!paste.HasPanToken)
+            warning = "未从粘贴内容中识别到 pan_token，请确认复制的是登录后的 Cookie 或 Authorization 头；"
+                + "也可以用短信/密码登录。";
+    }
+    if (kind == PanKind.Uc && !string.IsNullOrWhiteSpace(cred.UcCookie))
+        warning = LoginPasteParser.CheckQuarkUcCookie(cred.UcCookie, "UC 网盘").Warning;
+    if (kind == PanKind.Quark && !string.IsNullOrWhiteSpace(cred.QuarkCookie))
+        warning = LoginPasteParser.CheckQuarkUcCookie(cred.QuarkCookie, "夸克网盘").Warning;
     if (!cred.HasAny)
         throw new ArgumentException("请至少填写一项登录凭据");
     var rec = state.UpsertAccount(kind, id, label, cred);
     WebLog.Instance.Info("account", $"保存账号 id={rec.Id} kind={kind}");
-    return Results.Ok(rec.ToPublicDto());
+    return Results.Ok(rec.ToPublicDto(warning));
 });
 
 app.MapDelete("/api/accounts/{id}", (string id, GeZiState state) =>
@@ -472,48 +496,273 @@ app.MapGet("/api/diagnostics", (GeZiState state, DownloadManager mgr) =>
     Results.File(DiagnosticsPack.Build(Version, state, mgr),
         "application/zip", "gezi-diagnostics.zip"));
 
-// 夸克扫码登录（无需 WebView2，走内置 OpenSSL 通道）
-app.MapPost("/api/qr/start", async () =>
+// ── 内嵌登录：夸克/UC/阿里扫码（统一会话）+ 迅雷短信/密码 ──
+// 凭据只加密落盘、不进日志；会话只在服务端内存，过期清理。
+app.MapPost("/api/qr/start", async (HttpContext ctx) =>
 {
-    var svc = new LoginQrService();
-    var (ok, token, qrUrl, error) = await svc.GetQrCodeAsync();
+    var body = await ReadJsonBodyAsync(ctx);
+    string kindText = body.HasValue ? GetStr(body.Value, "kind") : "";
+    PanKind kind = PanKind.Quark;
+    if (!string.IsNullOrWhiteSpace(kindText)
+        && !Enum.TryParse<PanKind>(kindText, true, out kind))
+        return Results.BadRequest(new { ok = false, error = "未知网盘类型：" + kindText });
+    if (kind == PanKind.Xunlei)
+        return Results.BadRequest(new
+        {
+            ok = false,
+            error = "迅雷不支持扫码登录，请用手机号短信或账号密码登录",
+        });
+
+    string sessionId = Guid.NewGuid().ToString("N");
+    if (kind == PanKind.Aliyun)
+    {
+        var svc = new AliyunQrLoginService();
+        var qr = await svc.GenerateAsync();
+        if (!qr.Ok)
+        {
+            svc.Dispose();
+            return Results.BadRequest(new { ok = false, error = qr.Error });
+        }
+        qrSessions.Put(sessionId, new QrLoginSession
+        {
+            Kind = kind, AliyunService = svc, AliyunT = qr.T, AliyunCk = qr.Ck,
+        }, TimeSpan.FromMinutes(5));
+        return Results.Ok(new { ok = true, kind = kind.ToString(), token = sessionId, qrUrl = qr.CodeContent });
+    }
+
+    var cas = new LoginQrService(kind);
+    var (ok, token, qrUrl, error) = await cas.GetQrCodeAsync();
     if (!ok)
     {
-        svc.Dispose();
+        cas.Dispose();
         return Results.BadRequest(new { ok = false, error });
     }
-    qrSessions[token] = svc;
-    return Results.Ok(new { ok = true, token, qrUrl });
+    qrSessions.Put(sessionId, new QrLoginSession
+    {
+        Kind = kind, CasService = cas, CasToken = token,
+    }, TimeSpan.FromMinutes(5));
+    return Results.Ok(new { ok = true, kind = kind.ToString(), token = sessionId, qrUrl });
 });
 
 app.MapPost("/api/qr/poll", async (HttpContext ctx, GeZiState state) =>
 {
-    var body = await JsonDocument.ParseAsync(ctx.Request.Body);
-    string token = GetStr(body.RootElement, "token");
-    if (!qrSessions.TryGetValue(token, out var svc))
-        return Results.BadRequest(new { ok = false, error = "二维码会话已失效，请重新获取" });
-
-    var poll = await svc.PollForTicketWithStatusAsync(token, timeoutSeconds: 45);
-    if (poll.Stage == QrLoginStage.GotTicket && !string.IsNullOrEmpty(poll.Ticket))
-    {
-        var (ok, cookie, error) = await svc.ExchangeTicketAsync(poll.Ticket);
-        qrSessions.TryRemove(token, out _);
-        svc.Dispose();
-        if (ok && !string.IsNullOrEmpty(cookie))
+    var body = await ReadJsonBodyAsync(ctx);
+    string token = body.HasValue ? GetStr(body.Value, "token") : "";
+    if (string.IsNullOrWhiteSpace(token))
+        return Results.BadRequest(new { ok = false, error = "缺少扫码会话 token，请重新获取二维码" });
+    if (!qrSessions.TryGet(token, out var session))
+        return Results.BadRequest(new
         {
-            var qrRec = state.UpsertAccount(PanKind.Quark, null, "夸克网盘（扫码登录）",
-                new PanCredential { QuarkCookie = cookie });
-            WebLog.Instance.Info("account", $"扫码登录保存账号 id={qrRec.Id} kind=Quark");
-            return Results.Ok(new { ok = true, stage = "GotTicket", loggedIn = true });
-        }
-        return Results.Ok(new { ok = false, stage = "GotTicket", error });
-    }
-    if (poll.Stage == QrLoginStage.Expired)
+            ok = false, stage = "Expired",
+            error = "二维码会话已失效，请重新获取二维码",
+        });
+    if (Interlocked.Exchange(ref session.Polling, 1) == 1)
+        return Results.Ok(new { ok = true, stage = "WaitingScan", message = "正在确认登录状态…" });
+    try
     {
-        qrSessions.TryRemove(token, out _);
-        svc.Dispose();
+        if (session.Kind == PanKind.Aliyun)
+        {
+            var poll = await session.AliyunService.PollOnceAsync(session.AliyunT, session.AliyunCk);
+            switch (poll.Stage)
+            {
+                case AliyunQrStage.Expired:
+                    qrSessions.Remove(token);
+                    return Results.Ok(new
+                    {
+                        ok = true, stage = "Expired",
+                        error = string.IsNullOrEmpty(poll.Message)
+                            ? "二维码已过期，请刷新重试" : poll.Message,
+                    });
+                case AliyunQrStage.Confirmed:
+                {
+                    qrSessions.Remove(token);
+                    // refresh_token 优先保存；校验时只带 refresh 触发轮换+设备会话注册，
+                    // 失败再用 access_token 兜底校验（见 LoginFlow）。
+                    var cred = new PanCredential
+                    {
+                        RefreshToken = poll.RefreshToken,
+                        AccessToken = poll.AccessToken,
+                    };
+                    var validateCred = !string.IsNullOrEmpty(poll.RefreshToken)
+                        ? new PanCredential { RefreshToken = poll.RefreshToken } : cred;
+                    var fallback = !string.IsNullOrEmpty(poll.RefreshToken)
+                        && !string.IsNullOrEmpty(poll.AccessToken)
+                        ? new PanCredential { AccessToken = poll.AccessToken } : null;
+                    var saved = await LoginFlow.SaveAndValidateAsync(state, PanKind.Aliyun,
+                        "阿里云盘（扫码登录）", cred, validateCred, fallback);
+                    return Results.Ok(LoginResultDto(saved, "阿里云盘扫码登录成功"));
+                }
+                case AliyunQrStage.ScannedWaitConfirm:
+                    return Results.Ok(new { ok = true, stage = "ScannedWaitConfirm", message = poll.Message });
+                default:
+                    return Results.Ok(new { ok = true, stage = "WaitingScan", message = poll.Message });
+            }
+        }
+
+        // 夸克 / UC：CAS 单次轮询
+        var casPoll = await session.CasService.PollOnceAsync(session.CasToken);
+        if (casPoll.Stage == QrLoginStage.GotTicket && !string.IsNullOrEmpty(casPoll.Ticket))
+        {
+            var (ok, cookie, error) = await session.CasService.ExchangeTicketAsync(casPoll.Ticket);
+            qrSessions.Remove(token);
+            if (!ok || string.IsNullOrEmpty(cookie))
+                return Results.Ok(new { ok = false, stage = "GotTicket", loggedIn = false, error });
+            var cred = session.Kind == PanKind.Uc
+                ? new PanCredential { UcCookie = cookie }
+                : new PanCredential { QuarkCookie = cookie };
+            string label = session.Kind == PanKind.Uc ? "UC 网盘（扫码登录）" : "夸克网盘（扫码登录）";
+            var saved = await LoginFlow.SaveAndValidateAsync(state, session.Kind, label, cred);
+            // error 在 UC 缺 __pus 时是警告文案，校验通过也要带给前端提示
+            return Results.Ok(LoginResultDto(saved,
+                PanUrlParser.DisplayNameOf(session.Kind) + "扫码登录成功", error));
+        }
+        if (casPoll.Stage == QrLoginStage.Expired)
+        {
+            qrSessions.Remove(token);
+            return Results.Ok(new
+            {
+                ok = true, stage = "Expired",
+                error = "二维码已过期，请刷新重试",
+                message = casPoll.Message,
+            });
+        }
+        return Results.Ok(new
+        {
+            ok = true, stage = casPoll.Stage.ToString(), message = casPoll.Message,
+        });
     }
-    return Results.Ok(new { ok = true, stage = poll.Stage.ToString(), message = poll.Message });
+    finally
+    {
+        Interlocked.Exchange(ref session.Polling, 0);
+    }
+});
+
+// 迅雷短信登录第一步：发验证码（会话在服务端内存，10 分钟过期）
+app.MapPost("/api/login/xunlei/sms/send", async (HttpContext ctx, GeZiState state) =>
+{
+    var body = await ReadJsonBodyAsync(ctx);
+    string mobile = body.HasValue ? GetStr(body.Value, "mobile") : "";
+    if (!XunleiLoginService.IsMobile(mobile))
+        return Results.BadRequest(new { ok = false, error = "请输入正确的手机号（11 位，1 开头）" });
+
+    var svc = new XunleiLoginService(LoginFlow.ExistingDeviceId(state, PanKind.Xunlei));
+    try
+    {
+        bool sent = await svc.SendSmsAsync(mobile);
+        if (!sent)
+        {
+            string err = svc.LastError;
+            svc.Dispose();
+            return Results.Ok(new { ok = false, error = err });
+        }
+    }
+    catch (XunleiVerificationRequiredException ex)
+    {
+        svc.Dispose();
+        return Results.Ok(new { ok = false, verificationRequired = true, error = ex.Message });
+    }
+    catch (Exception ex)
+    {
+        svc.Dispose();
+        return Results.Ok(new { ok = false, error = WebLog.RedactExtra(ex.Message) });
+    }
+
+    string sessionId = Guid.NewGuid().ToString("N");
+    string digits = XunleiLoginService.NormalizeMobile(mobile);
+    xunleiSmsSessions.Put(sessionId, new XunleiSmsSession
+    {
+        Service = svc,
+        MobileMasked = digits.Substring(0, 3) + "****" + digits.Substring(7),
+    }, TimeSpan.FromMinutes(10));
+    WebLog.Instance.Info("account", "迅雷短信验证码已发送");
+    return Results.Ok(new
+    {
+        ok = true, sessionId,
+        message = "验证码已发送，请在 10 分钟内输入",
+    });
+});
+
+// 迅雷短信登录第二步：验证码换令牌，保存 pan_token + refresh_token + 设备 ID 并校验
+app.MapPost("/api/login/xunlei/sms/verify", async (HttpContext ctx, GeZiState state) =>
+{
+    var body = await ReadJsonBodyAsync(ctx);
+    string sessionId = body.HasValue ? GetStr(body.Value, "sessionId") : "";
+    string code = body.HasValue ? GetStr(body.Value, "code") : "";
+    if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(code))
+        return Results.BadRequest(new { ok = false, error = "缺少会话或验证码，请重新发送验证码" });
+    if (!xunleiSmsSessions.TryGet(sessionId, out var session))
+        return Results.BadRequest(new
+        {
+            ok = false, error = "验证会话已失效，请重新发送验证码",
+        });
+
+    XunleiLoginResult login;
+    try
+    {
+        login = await session.Service.VerifySmsAsync(code);
+    }
+    catch (XunleiVerificationRequiredException ex)
+    {
+        xunleiSmsSessions.Remove(sessionId);
+        return Results.Ok(new { ok = false, verificationRequired = true, error = ex.Message });
+    }
+    catch (Exception ex)
+    {
+        return Results.Ok(new { ok = false, error = WebLog.RedactExtra(ex.Message) });
+    }
+    if (login == null || !login.Ok)
+        return Results.Ok(new { ok = false, error = session.Service.LastError });
+
+    string deviceId = session.Service.DeviceId;
+    xunleiSmsSessions.Remove(sessionId);
+    var saved = await LoginFlow.SaveAndValidateAsync(state, PanKind.Xunlei,
+        "迅雷云盘（短信登录）", new PanCredential
+        {
+            PanToken = login.AccessToken,
+            XunleiRefreshToken = login.RefreshToken,
+            DeviceId = deviceId,
+        });
+    return Results.Ok(LoginResultDto(saved, "迅雷云盘登录成功"));
+});
+
+// 迅雷账号密码登录：密码只透传给迅雷登录接口，不落盘、不进日志
+app.MapPost("/api/login/xunlei/password", async (HttpContext ctx, GeZiState state) =>
+{
+    var body = await ReadJsonBodyAsync(ctx);
+    string account = body.HasValue ? GetStr(body.Value, "account") : "";
+    string password = body.HasValue ? GetStr(body.Value, "password") : "";
+    if (string.IsNullOrWhiteSpace(account) || string.IsNullOrEmpty(password))
+        return Results.BadRequest(new { ok = false, error = "请输入迅雷账号和密码" });
+
+    using var svc = new XunleiLoginService(LoginFlow.ExistingDeviceId(state, PanKind.Xunlei));
+    XunleiLoginResult login;
+    try
+    {
+        login = await svc.PasswordAsync(account.Trim(), password);
+    }
+    catch (XunleiVerificationRequiredException ex)
+    {
+        return Results.Ok(new { ok = false, verificationRequired = true, error = ex.Message });
+    }
+    catch (Exception ex)
+    {
+        return Results.Ok(new { ok = false, error = WebLog.RedactExtra(ex.Message) });
+    }
+    finally
+    {
+        password = "";
+    }
+    if (login == null || !login.Ok)
+        return Results.Ok(new { ok = false, error = svc.LastError });
+
+    var saved = await LoginFlow.SaveAndValidateAsync(state, PanKind.Xunlei,
+        "迅雷云盘（账号登录）", new PanCredential
+        {
+            PanToken = login.AccessToken,
+            XunleiRefreshToken = login.RefreshToken,
+            DeviceId = svc.DeviceId,
+        });
+    return Results.Ok(LoginResultDto(saved, "迅雷云盘登录成功"));
 });
 
 app.MapGet("/api/qr/image", async (HttpContext ctx) =>
@@ -566,6 +815,41 @@ if (app.Services.GetRequiredService<GeZiState>().GetSettings().AutoResume)
 }
 
 app.Run();
+
+// 登录端点请求体可为空（旧前端 qr/start 不带 kind）；解析失败按空处理走参数校验
+static async Task<JsonElement?> ReadJsonBodyAsync(HttpContext ctx)
+{
+    try
+    {
+        if (ctx.Request.ContentLength == 0)
+            return null;
+        var doc = await JsonDocument.ParseAsync(ctx.Request.Body);
+        return doc.RootElement.Clone();
+    }
+    catch
+    {
+        return null;
+    }
+}
+
+static object LoginResultDto(LoginSaveResult saved, string successMessage, string warning = "")
+{
+    string message = saved.Validated
+        ? (string.IsNullOrEmpty(saved.Error) ? successMessage : saved.Error)
+        : saved.Error;
+    if (!string.IsNullOrEmpty(warning))
+        message = string.IsNullOrEmpty(message) ? warning : message + "；" + warning;
+    return new
+    {
+        ok = saved.Validated,
+        loggedIn = saved.Validated,
+        stage = saved.Validated ? "LoggedIn" : "ValidateFailed",
+        nick = saved.Nick,
+        accountId = saved.Record?.Id ?? "",
+        message,
+        error = saved.Validated ? "" : message,
+    };
+}
 
 static string GetStr(JsonElement root, string name)
     => root.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null ? v.GetString() ?? "" : "";

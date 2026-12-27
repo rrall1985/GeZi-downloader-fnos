@@ -27,6 +27,7 @@ public sealed class AccountRecord
     public string AliyunDeviceId { get; set; } = "";
     public string AliyunDevicePrivateKey { get; set; } = "";
     public string PanToken { get; set; } = "";
+    public string XunleiRefreshToken { get; set; } = "";
     public string CaptchaToken { get; set; } = "";
     public string DeviceId { get; set; } = "";
     public long UpdatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -42,6 +43,7 @@ public sealed class AccountRecord
             AliyunDeviceId = AliyunDeviceId,
             AliyunDevicePrivateKey = SecretProtector.UnprotectField(AliyunDevicePrivateKey),
             PanToken = SecretProtector.UnprotectField(PanToken),
+            XunleiRefreshToken = SecretProtector.UnprotectField(XunleiRefreshToken),
             CaptchaToken = SecretProtector.UnprotectField(CaptchaToken),
             DeviceId = DeviceId,
         };
@@ -56,6 +58,7 @@ public sealed class AccountRecord
         AliyunDeviceId = c.AliyunDeviceId ?? "";
         AliyunDevicePrivateKey = SecretProtector.ProtectField(c.AliyunDevicePrivateKey ?? "");
         PanToken = SecretProtector.ProtectField(c.PanToken ?? "");
+        XunleiRefreshToken = SecretProtector.ProtectField(c.XunleiRefreshToken ?? "");
         CaptchaToken = SecretProtector.ProtectField(c.CaptchaToken ?? "");
         DeviceId = c.DeviceId ?? "";
         UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -75,13 +78,14 @@ public sealed class AccountRecord
             AliyunDeviceId = AliyunDeviceId,
             AliyunDevicePrivateKey = AliyunDevicePrivateKey,
             PanToken = PanToken,
+            XunleiRefreshToken = XunleiRefreshToken,
             CaptchaToken = CaptchaToken,
             DeviceId = DeviceId,
             UpdatedAt = UpdatedAt,
         };
     }
 
-    public object ToPublicDto()
+    public object ToPublicDto(string warning = null)
     {
         var c = ToCredential();
         return new
@@ -93,6 +97,7 @@ public sealed class AccountRecord
             hasCredential = c.HasAny,
             updatedAt = UpdatedAt,
             hint = PanProviderRegistry.CredentialHint(Kind),
+            warning = warning ?? "",
         };
     }
 }

@@ -21,6 +21,7 @@ using GeZi.Core.Support;
 using GeZi.Core.Api;
 using GeZi.Core.Models;
 using GeZi.Providers.Shared;
+using GeZi.Providers.Uc;
 
 namespace GeZi.Providers.Qr
 {
@@ -50,13 +51,20 @@ namespace GeZi.Providers.Qr
         public string Ticket;
     }
 
-    /// <summary>夸克扫码登录：轮询 uop 接口换取登录 Cookie，不呼出内置浏览器。</summary>
+    /// <summary>
+    /// 夸克 / UC 扫码登录：两家是同一套 CAS 扫码协议（取 token → 手机扫码确认 →
+    /// service_ticket → account/info 换 Cookie），差别只有 client_id、域名与扫码 URL。
+    /// 夸克 client_id=532（uop.quark.cn），UC client_id=381（api.open.uc.cn，POST）。
+    /// 默认夸克，保持既有调用方行为不变。
+    /// </summary>
     public class LoginQrService : IDisposable
     {
         private readonly HttpClient _http;
+        private readonly PanKind _kind;
 
-        public LoginQrService()
+        public LoginQrService(PanKind kind = PanKind.Quark)
         {
+            _kind = kind == PanKind.Uc ? PanKind.Uc : PanKind.Quark;
             var handler = new HttpClientHandler
             {
                 UseCookies = false,
@@ -67,25 +75,83 @@ namespace GeZi.Providers.Qr
             _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         }
 
+        public PanKind Kind { get { return _kind; } }
+        private bool IsUc { get { return _kind == PanKind.Uc; } }
+        private string ClientId { get { return IsUc ? "381" : "532"; } }
+        private string CasBase
+        {
+            get { return IsUc ? "https://api.open.uc.cn/cas/ajax" : "https://uop.quark.cn/cas/ajax"; }
+        }
+
+        /// <summary>扫码 URL（纯函数，可离线测）。UC 的 uc_param_str / uc_biz_str 为官网固定值。</summary>
+        public static string BuildScanUrl(PanKind kind, string token)
+        {
+            if (kind == PanKind.Uc)
+            {
+                return "https://su.uc.cn/1_n0ZCv"
+                    + "?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt"
+                    + "&token=" + Uri.EscapeDataString(token ?? "")
+                    + "&client_id=381&uc_biz_str=S%3Acustom%7CC%3Atitlebar_fix";
+            }
+            return QuarkConstants.QrLoginScanBase
+                + "?token=" + Uri.EscapeDataString(token ?? "")
+                + "&client_id=532&ssb=weblogin&uc_param_str="
+                + "&uc_biz_str=S:custom|OPT:SAREA@0|OPT:IMMERSIVE@1|OPT:BACK_BTN_STYLE@0";
+        }
+
+        /// <summary>CAS 轮询状态映射（纯函数）：ticket 优先，其次失效码、等待码，其余视为已扫码待确认。</summary>
+        public static QrLoginStage MapPollStatus(long status, string ticket)
+        {
+            if (!string.IsNullOrEmpty(ticket)) return QrLoginStage.GotTicket;
+            if (status == QuarkConstants.QrStatusTokenNotFound
+                || status == QuarkConstants.QrStatusTokenExpired)
+                return QrLoginStage.Expired;
+            if (status == QuarkConstants.QrStatusWaitingScan)
+                return QrLoginStage.WaitingScan;
+            return QrLoginStage.ScannedWaitConfirm;
+        }
+
+        /// <summary>解析 CAS 响应（纯函数）：取 status/message 与 data.members 里的 token/service_ticket。</summary>
+        public static QrPollResult ParseCasResponse(string json, out string token)
+        {
+            token = "";
+            var res = AsDict(Deserialize(json));
+            var members = AsDict(Get(AsDict(Get(res, "data")), "members"));
+            token = AsString(Get(members, "token")) ?? "";
+            long status = AsLong(Get(res, "status"));
+            string ticket = AsString(Get(members, "service_ticket")) ?? "";
+            return new QrPollResult
+            {
+                Stage = MapPollStatus(status, ticket),
+                Status = status,
+                Message = AsString(Get(res, "message")),
+                Ticket = ticket,
+            };
+        }
+
         /// <summary>获取二维码 token 和扫码 URL（把 qrUrl 展示给用户或打开浏览器即可）。</summary>
         public async Task<(bool ok, string token, string qrUrl, string error)> GetQrCodeAsync()
         {
             try
             {
-                string url = QuarkConstants.QrLoginGetToken + "?client_id=532&v=1.2&request_id=" + Guid.NewGuid().ToString("N");
-                var res = await GetJsonAsync(url).ConfigureAwait(false);
-                var members = AsDict(Get(AsDict(Get(AsDict(res), "data")), "members"));
-                string token = AsString(Get(members, "token")) ?? "";
-                if (AsLong(Get(AsDict(res), "status")) != 2000000 || string.IsNullOrEmpty(token))
+                string requestId = Guid.NewGuid().ToString("N");
+                string url = CasBase + "/getTokenForQrcodeLogin?client_id=" + ClientId
+                    + "&v=1.2&request_id=" + requestId;
+                // UC 官网走 POST；参数同时放 query 与表单体，服务端读哪边都成立。
+                // 夸克保持既有 GET 不变。
+                string raw = IsUc
+                    ? await PostFormRawAsync(url, new Dictionary<string, string>
+                        {
+                            { "client_id", ClientId }, { "v", "1.2" }, { "request_id", requestId },
+                        }).ConfigureAwait(false)
+                    : await GetRawTextAsync(url).ConfigureAwait(false);
+                var parsed = ParseCasResponse(raw, out string token);
+                if (parsed.Status != 2000000 || string.IsNullOrEmpty(token))
                 {
-                    string msg = AsString(Get(AsDict(res), "message")) ?? "无 token";
+                    string msg = parsed.Message ?? "无 token";
                     return (false, "", "", "获取扫码登录二维码失败: " + msg);
                 }
-                string qrUrl = QuarkConstants.QrLoginScanBase
-                    + "?token=" + Uri.EscapeDataString(token)
-                    + "&client_id=532&ssb=weblogin&uc_param_str="
-                    + "&uc_biz_str=S:custom|OPT:SAREA@0|OPT:IMMERSIVE@1|OPT:BACK_BTN_STYLE@0";
-                return (true, token, qrUrl, "");
+                return (true, token, BuildScanUrl(_kind, token), "");
             }
             catch (Exception ex)
             {
@@ -115,25 +181,10 @@ namespace GeZi.Providers.Qr
                 // 原来用 1200ms，比官网密 40%，除了多打请求没有任何收益。
                 await Task.Delay(2000, cancel).ConfigureAwait(false);
 
-                long status = -1;
-                string message = null;
-                string ticket = null;
+                QrPollResult once;
                 try
                 {
-                    // ⚠️ 必须带 client_id —— 2026-10-24 实测三轮 100% 复现：
-                    //   只传 token               → {"status":50004002,"message":"Token Not Found"}
-                    //   token + client_id=532&v=1.2 → {"status":50004001,"message":"Query result is empty"}（正常等待扫码）
-                    // 原因：取码接口会下发 _UP_28A_52_=532 这类客户端标识 Cookie，而本类用
-                    // UseCookies=false，轮询时若不显式带 client_id，服务端就认为这个 token
-                    // 不属于任何客户端 → 直接判「不存在」，界面表现成「二维码刚出来就失效」。
-                    // 曾经把 client_id 删掉过（注释说「官方并不需要」），那是错的，别再删。
-                    string url = QuarkConstants.QrLoginGetTicket + "?token="
-                        + Uri.EscapeDataString(token) + "&client_id=532&v=1.2";
-                    var res = await GetJsonAsync(url).ConfigureAwait(false);
-                    status = AsLong(Get(AsDict(res), "status"));
-                    message = AsString(Get(AsDict(res), "message"));
-                    var members = AsDict(Get(AsDict(Get(AsDict(res), "data")), "members"));
-                    ticket = AsString(Get(members, "service_ticket")) ?? "";
+                    once = await PollOnceAsync(token, cancel).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -145,44 +196,62 @@ namespace GeZi.Providers.Qr
                     continue;
                 }
 
-                // 1) 拿到 ticket → 扫码+确认都完成了
-                if (!string.IsNullOrEmpty(ticket))
+                if (once.Stage == QrLoginStage.GotTicket || once.Stage == QrLoginStage.Expired)
                 {
-                    var okRes = new QrPollResult
-                    {
-                        Stage = QrLoginStage.GotTicket, Status = status,
-                        Message = message, Ticket = ticket,
-                    };
-                    Report(onState, okRes);
-                    return okRes;
+                    Report(onState, once);
+                    return once;
                 }
-
-                // 2) 明确失效 → 立即返回，让界面提示刷新
-                if (status == QuarkConstants.QrStatusTokenNotFound
-                    || status == QuarkConstants.QrStatusTokenExpired)
-                {
-                    var expRes = new QrPollResult
-                    {
-                        Stage = QrLoginStage.Expired, Status = status, Message = message,
-                    };
-                    Report(onState, expRes);
-                    return expRes;
-                }
-
-                // 3) 未扫码 → 等待；4) 其它 status → 视作"已扫码待确认"（夸克会先返回一个非空 data
-                //    但还没 ticket 的中间态），并把原始码带给界面，未识别也不隐瞒。
-                var stage = status == QuarkConstants.QrStatusWaitingScan
-                    ? QrLoginStage.WaitingScan
-                    : QrLoginStage.ScannedWaitConfirm;
 
                 // 同一状态不重复上报，避免界面闪烁刷新
-                if (status != lastReported)
+                if (once.Status != lastReported)
                 {
-                    lastReported = status;
-                    Report(onState, new QrPollResult { Stage = stage, Status = status, Message = message });
+                    lastReported = once.Status;
+                    Report(onState, once);
                 }
             }
             return new QrPollResult { Stage = QrLoginStage.Expired, Status = -1, Message = "超时" };
+        }
+
+        /// <summary>
+        /// 单次轮询（Web 层每几秒调一次，不阻塞长轮询）。
+        /// 网络异常不抛：返回 WaitingScan + 原因，会话保留等下一轮；
+        /// 只有服务端明确回失效码才判 Expired。
+        /// </summary>
+        public async Task<QrPollResult> PollOnceAsync(string token, CancellationToken cancel = default)
+        {
+            try
+            {
+                // ⚠️ 必须带 client_id —— 2026-10-24 实测三轮 100% 复现（夸克）：
+                //   只传 token               → {"status":50004002,"message":"Token Not Found"}
+                //   token + client_id=532&v=1.2 → {"status":50004001,"message":"Query result is empty"}（正常等待扫码）
+                // 原因：取码接口会下发客户端标识 Cookie，而本类用 UseCookies=false，
+                // 轮询时若不显式带 client_id，服务端就认为这个 token 不属于任何客户端
+                // → 直接判「不存在」，界面表现成「二维码刚出来就失效」。别删 client_id。
+                string requestId = Guid.NewGuid().ToString("N");
+                string url = CasBase + "/getServiceTicketByQrcodeToken?token="
+                    + Uri.EscapeDataString(token ?? "") + "&client_id=" + ClientId
+                    + "&v=1.2&request_id=" + requestId;
+                string raw = IsUc
+                    ? await PostFormRawAsync(url, new Dictionary<string, string>
+                        {
+                            { "token", token ?? "" }, { "client_id", ClientId },
+                            { "v", "1.2" }, { "request_id", requestId },
+                        }, cancel).ConfigureAwait(false)
+                    : await GetRawTextAsync(url, cancel).ConfigureAwait(false);
+                return ParseCasResponse(raw, out _);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return new QrPollResult
+                {
+                    Stage = QrLoginStage.WaitingScan, Status = -1,
+                    Message = "轮询暂时失败，继续等待：" + RootMessage(ex),
+                };
+            }
         }
 
         private static void Report(IProgress<QrPollResult> onState, QrPollResult r)
@@ -206,6 +275,9 @@ namespace GeZi.Providers.Qr
         /// </summary>
         public async Task<(bool ok, string cookie, string error)> ExchangeTicketAsync(string ticket)
         {
+            if (IsUc)
+                return await ExchangeUcTicketAsync(ticket).ConfigureAwait(false);
+
             // ---- 路径 1：OpenSSL 桥（正路） ----
             var viaBridge = await ExchangeViaBridgeAsync(ticket).ConfigureAwait(false);
             if (viaBridge.HasValue)
@@ -343,6 +415,113 @@ namespace GeZi.Providers.Qr
             }
         }
 
+        /// <summary>
+        /// UC 换态：GET drive.uc.cn/account/info?st=&amp;lw=scan 收集 Set-Cookie
+        /// （__pus/__puus），再 enrich pc-api.uc.cn config 补齐会话 Cookie。
+        /// Linux 纯 .NET 栈对 drive.uc.cn / pc-api.uc.cn 已实证可达（无 TLS 指纹 RST），
+        /// 不需要夸克那条 OpenSSL 桥。判据认 __puus；缺 __pus 时仍保存但给出警告
+        /// （__pus 是长效凭证，缺了登录态数小时后会失效且无法自动续期）。
+        /// </summary>
+        private async Task<(bool ok, string cookie, string error)> ExchangeUcTicketAsync(string ticket)
+        {
+            try
+            {
+                var jar = new CookieContainer { Capacity = 500, PerDomainCapacity = 200 };
+                var handler = new HttpClientHandler
+                {
+                    CookieContainer = jar,
+                    UseCookies = true,
+                    AllowAutoRedirect = true,
+                    AutomaticDecompression = DecompressionMethods.None,
+                };
+                NetworkOptions.ApplyTo(handler);
+                using (handler)
+                using (var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan })
+                {
+                    var problems = new List<string>();
+                    string stQ = Uri.EscapeDataString(ticket ?? "");
+
+                    try
+                    {
+                        await GetRawAsync(http, UcConstants.AccountInfoUrl + "?st=" + stQ + "&lw=scan",
+                            new Dictionary<string, string>
+                            {
+                                { "User-Agent", UcConstants.WebUa },
+                                { "Origin", UcConstants.Origin },
+                                { "Referer", UcConstants.Referer },
+                                { "Accept", "text/html,application/xhtml+xml,*/*;q=0.8" },
+                            }, 20).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        problems.Add("drive.uc.cn/account/info 失败: " + RootMessage(ex));
+                    }
+
+                    string[] enrich =
+                    {
+                        UcConstants.ConfigUrl,
+                        UcConstants.ApiBase + "/1/clouddrive/file/sort?pr=" + UcConstants.Pr
+                            + "&fr=pc&uc_param_str=&pdir_fid=0&_page=1&_size=50&_fetch_total=1"
+                            + "&_sort=file_type:asc,updated_at:desc",
+                    };
+                    foreach (var u in enrich)
+                    {
+                        try
+                        {
+                            await GetRawAsync(http, u, new Dictionary<string, string>
+                            {
+                                { "User-Agent", UcConstants.ApiUa },
+                                { "Origin", UcConstants.Origin },
+                                { "Referer", UcConstants.Referer },
+                            }, 20).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            problems.Add(new Uri(u).Host + " 失败: " + RootMessage(ex));
+                        }
+                    }
+
+                    var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    string[] domains =
+                    {
+                        "https://drive.uc.cn", "https://pc-api.uc.cn",
+                        "https://api.open.uc.cn", "https://su.uc.cn",
+                    };
+                    foreach (var d in domains)
+                    {
+                        try
+                        {
+                            foreach (Cookie c in jar.GetCookies(new Uri(d)))
+                                dict[c.Name] = c.Value;
+                        }
+                        catch { /* 写死域名，跳过异常域不影响 __puus 判据 */ }
+                    }
+                    string cookie = JoinCookies(dict);
+
+                    if (dict.ContainsKey(UcConstants.CookiePuus))
+                    {
+                        string warning = dict.ContainsKey(UcConstants.CookiePus)
+                            ? ""
+                            : "未取回长效凭证 __pus，登录态可能数小时后失效；"
+                              + "失效后请重新扫码，或在「添加账号」里粘贴完整 Cookie。";
+                        return (true, cookie, warning);
+                    }
+
+                    string detail = problems.Count > 0
+                        ? "；明细: " + string.Join(" | ", problems) : "";
+                    return (false, cookie,
+                        "UC 扫码登录未能取回登录态（未拿到 __puus）" + detail
+                        + "。可重试扫码，或到「登录」页粘贴 UC Cookie 手动添加。");
+                }
+            }
+            catch (Exception ex)
+            {
+                return (false, "",
+                    "UC 扫码登录换取登录态失败：" + RootMessage(ex)
+                    + "。可重试扫码，或手动粘贴 UC Cookie。");
+            }
+        }
+
         // 上一次 OpenSSL 桥的失败原因（通道不可用时也会填）。用于拼装最终错误文案。
         private string _bridgeFailure;
 
@@ -392,19 +571,44 @@ namespace GeZi.Providers.Qr
 
         // ---------------- 工具 ----------------
 
-        private async Task<object> GetJsonAsync(string url)
+        private void ApplyCasHeaders(HttpRequestMessage req)
+        {
+            req.Headers.TryAddWithoutValidation("User-Agent",
+                IsUc ? UcConstants.WebUa : QuarkConstants.ApiUa);
+            req.Headers.TryAddWithoutValidation("Referer",
+                IsUc ? UcConstants.Referer : QuarkConstants.Referer);
+            if (IsUc)
+                req.Headers.TryAddWithoutValidation("Origin", UcConstants.Origin);
+            req.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
+            req.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");
+        }
+
+        private async Task<string> GetRawTextAsync(string url, CancellationToken cancel = default)
         {
             using (var req = new HttpRequestMessage(HttpMethod.Get, url))
             {
-                req.Headers.TryAddWithoutValidation("User-Agent", QuarkConstants.ApiUa);
-                req.Headers.TryAddWithoutValidation("Referer", QuarkConstants.Referer);
-                req.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
-                req.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");
-                using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
-                using (var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false))
+                ApplyCasHeaders(req);
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(cancel))
                 {
-                    string raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    return Deserialize(raw);
+                    cts.CancelAfter(TimeSpan.FromSeconds(15));
+                    using (var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false))
+                        return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                }
+            }
+        }
+
+        private async Task<string> PostFormRawAsync(string url,
+            Dictionary<string, string> form, CancellationToken cancel = default)
+        {
+            using (var req = new HttpRequestMessage(HttpMethod.Post, url))
+            {
+                ApplyCasHeaders(req);
+                req.Content = new FormUrlEncodedContent(form);
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+                {
+                    cts.CancelAfter(TimeSpan.FromSeconds(15));
+                    using (var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false))
+                        return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                 }
             }
         }

@@ -86,7 +86,12 @@ namespace GeZi.Providers.Xunlei
         /// </summary>
         public Func<string, Task<(string captcha, string deviceId, string altDeviceId)>> CaptchaRefresher;
 
-        private readonly string _panToken;
+        private string _panToken;
+        /// <summary>账号登录的 refresh_token（可自动续期）；网页粘贴路线为空。</summary>
+        private string _refreshToken;
+        /// <summary>续期互斥闸门：refresh_token 可能单次轮换，并发续期会互相踩。</summary>
+        private readonly System.Threading.SemaphoreSlim _tokenGate =
+            new System.Threading.SemaphoreSlim(1, 1);
         private string _captchaToken;
 
         /// <summary>
@@ -153,9 +158,10 @@ namespace GeZi.Providers.Xunlei
         /// 用来验证「遇到 captcha_required 自动换 token 重试」这条链路。
         /// </param>
         public XunleiClient(string panToken = null, string captchaToken = null, string apiBase = null,
-            string deviceId = null, string authBase = null)
+            string deviceId = null, string authBase = null, string refreshToken = null)
         {
             _panToken = panToken ?? "";
+            _refreshToken = refreshToken ?? "";
             _captchaToken = captchaToken ?? "";
             _apiBase = string.IsNullOrEmpty(apiBase) ? XunleiConstants.ApiBase : apiBase.TrimEnd('/');
             _authBase = string.IsNullOrEmpty(authBase) ? XunleiConstants.AuthBase : authBase.TrimEnd('/');
@@ -208,7 +214,9 @@ namespace GeZi.Providers.Xunlei
 
         public bool IsLoggedIn
         {
-            get { return !string.IsNullOrEmpty(_panToken); }
+            // 只有 refresh_token 也算已登录：pan_token 可由它自动续出来。
+            get { return !string.IsNullOrEmpty(_panToken)
+                         || !string.IsNullOrEmpty(_refreshToken); }
         }
 
         public string AccountName
@@ -260,6 +268,12 @@ namespace GeZi.Providers.Xunlei
             get { return _panToken ?? ""; }
         }
 
+        /// <summary>当前 refresh_token（持久化用；轮换后经 CredentialChanged 回写）。</summary>
+        public string RefreshToken
+        {
+            get { return _refreshToken ?? ""; }
+        }
+
         /// <summary>当前 captcha_token（持久化用；调用方负责加密）。</summary>
         public string CaptchaToken
         {
@@ -273,8 +287,9 @@ namespace GeZi.Providers.Xunlei
         }
 
         /// <summary>
-        /// captcha_token / device_id 被内部刷新后触发，供上层回写持久化。
-        /// pan_token 在本客户端内不可刷新（refresh_token 不在凭据模型里）。
+        /// captcha_token / device_id / pan_token+refresh_token 被内部刷新后触发，
+        /// 供上层回写持久化。账号登录路线 pan_token 可自动续期（见 TryRefreshTokenAsync）；
+        /// 网页粘贴路线没有 refresh_token，过期只能重新粘贴。
         /// </summary>
         public event Action CredentialChanged;
 
@@ -861,7 +876,7 @@ namespace GeZi.Providers.Xunlei
         {
             if (fileIds == null || fileIds.Count == 0)
                 return;
-            PanLoginGuard.RequireLogin(PanKind.Xunlei, !string.IsNullOrEmpty(_panToken), "删除网盘文件");
+            PanLoginGuard.RequireLogin(PanKind.Xunlei, IsLoggedIn, "删除网盘文件");
             await BatchDeleteAsync(fileIds, cancel).ConfigureAwait(false);
         }
 
@@ -916,7 +931,7 @@ namespace GeZi.Providers.Xunlei
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
-            PanLoginGuard.RequireLogin(PanKind.Xunlei, !string.IsNullOrEmpty(_panToken), "获取自有文件直链");
+            PanLoginGuard.RequireLogin(PanKind.Xunlei, IsLoggedIn, "获取自有文件直链");
 
             // 2026-12-04：串行 → 有限并发（4 路），每个文件独立成败。
             // 迅雷同样只有单文件详情接口（files/{id}），并发化是唯一能做的优化。
@@ -1014,6 +1029,8 @@ namespace GeZi.Providers.Xunlei
 
         public async Task<(bool ok, string nick)> ValidateAsync(CancellationToken cancel = default)
         {
+            if (string.IsNullOrEmpty(_panToken) && !string.IsNullOrEmpty(_refreshToken))
+                await TryRefreshTokenAsync(cancel).ConfigureAwait(false);
             if (string.IsNullOrEmpty(_panToken))
             {
                 _lastError = "缺少 pan_token（网页里没读到，或粘贴为空）";
@@ -1125,7 +1142,7 @@ namespace GeZi.Providers.Xunlei
         public async Task<IReadOnlyList<QuarkFileEntry>> ListOwnDirAsync(
             string parentId, CancellationToken cancel = default)
         {
-            if (string.IsNullOrEmpty(_panToken))
+            if (!IsLoggedIn)
                 throw new QuarkApiException("迅雷云盘未登录：缺少 pan_token。");
 
             var result = new List<QuarkFileEntry>();
@@ -1218,7 +1235,7 @@ namespace GeZi.Providers.Xunlei
         {
             try
             {
-                if (string.IsNullOrEmpty(_panToken))
+                if (!IsLoggedIn)
                     return new PanSpaceInfo();
 
                 var res = await GetJsonAsync(_apiBase + "/drive/v1/about",
@@ -1341,7 +1358,104 @@ namespace GeZi.Providers.Xunlei
         /// <c>captcha_required</c> / <c>captcha_invalid</c> 就申请新 token 再发一次
         /// （对齐 refs/YunX 的 panCallInternal）。
         /// </summary>
+        /// <summary>
+        /// 带自动续期的请求入口：pan_token 已过期/临期且有 refresh_token 时先续期；
+        /// 撞 401（凭据被拒）时续期后重试一次。续期失败不掩盖原始错误。
+        /// 这是账号登录超越网页粘贴的关键：pan_token 约 2 小时过期，
+        /// 有 refresh_token 就能长期自动续，不用天天重新登录。
+        /// </summary>
         private async Task<object> SendWithCaptchaAsync(string url, Dictionary<string, string> query,
+            HttpMethod method, string jsonBody, CancellationToken cancel)
+        {
+            if (!string.IsNullOrEmpty(_refreshToken)
+                && (string.IsNullOrEmpty(_panToken) || PanTokenExpiredSoon()))
+                await TryRefreshTokenAsync(cancel).ConfigureAwait(false);
+
+            try
+            {
+                return await SendWithCaptchaCoreAsync(url, query, method, jsonBody, cancel)
+                    .ConfigureAwait(false);
+            }
+            catch (QuarkApiException ex) when ((ex.HttpStatus ?? 0) == 401
+                                               && !string.IsNullOrEmpty(_refreshToken))
+            {
+                if (!await TryRefreshTokenAsync(cancel).ConfigureAwait(false))
+                    throw;
+                return await SendWithCaptchaCoreAsync(url, query, method, jsonBody, cancel)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>pan_token 的 JWT exp 是否已过期或 60 秒内过期（解析不了按未过期，不误续）。</summary>
+        private bool PanTokenExpiredSoon()
+        {
+            try
+            {
+                var obj = DecodeJwtPayload(_panToken);
+                long exp = PanJson.AsLong(PanJson.Get(obj, "exp"));
+                if (exp <= 0)
+                    return false;
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                return exp <= now + 60;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 用 refresh_token 续期 pan_token。串行化防轮换互踩；成功后更新
+        /// pan/refresh 并触发 CredentialChanged 回写落盘。失败返回 false 不抛。
+        /// App 体系与网页体系的刷新形态不同，按当前 token 的 aud 选路。
+        /// </summary>
+        public async Task<bool> TryRefreshTokenAsync(CancellationToken cancel = default)
+        {
+            if (string.IsNullOrEmpty(_refreshToken))
+                return false;
+            await _tokenGate.WaitAsync(cancel).ConfigureAwait(false);
+            try
+            {
+                string before = _panToken;
+                using (var login = new XunleiLoginService(
+                    string.IsNullOrEmpty(_deviceId) ? null : _deviceId, _authBase))
+                {
+                    XunleiLoginResult result;
+                    string aud = ResolveClientId();
+                    if (!string.IsNullOrEmpty(before)
+                        && string.Equals(aud, XunleiConstants.WebClientId, StringComparison.Ordinal))
+                        result = await login.RefreshWebAsync(_refreshToken, _deviceId, cancel)
+                            .ConfigureAwait(false);
+                    else
+                        result = await login.RefreshAsync(_refreshToken, cancel)
+                            .ConfigureAwait(false);
+                    if (result == null || !result.Ok)
+                        return false;
+                    _panToken = result.AccessToken;
+                    if (!string.IsNullOrEmpty(result.RefreshToken))
+                        _refreshToken = result.RefreshToken;
+                    // 新 token 的 aud/user 可能变，清缓存重新解析
+                    _clientId = "";
+                    _userId = "";
+                    RaiseCredentialChanged();
+                    return true;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                try { _tokenGate.Release(); } catch { /* 闸门释放失败不能覆盖续期结果 */ }
+            }
+        }
+
+        private async Task<object> SendWithCaptchaCoreAsync(string url, Dictionary<string, string> query,
             HttpMethod method, string jsonBody, CancellationToken cancel)
         {
             // 🚨 2026-11-15 修：query 里的 device_id 是**构造时拷进去的字符串副本**，

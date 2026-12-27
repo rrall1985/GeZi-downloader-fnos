@@ -69,6 +69,13 @@ namespace GeZi.Providers
         /// <summary>迅雷云盘用 pan_token（Authorization: Bearer）。</summary>
         public string PanToken { get; set; } = "";
 
+        /// <summary>
+        /// 迅雷账号登录（短信/密码）拿到的 refresh_token，可自动续期 pan_token。
+        /// 与阿里 <see cref="RefreshToken"/> 是两套体系，必须分字段，混用会串号。
+        /// 网页粘贴路线没有它（pan_token 约 2 小时过期且不可续）。
+        /// </summary>
+        public string XunleiRefreshToken { get; set; } = "";
+
         /// <summary>迅雷云盘的极验验证码 token（x-captcha-token）。</summary>
         public string CaptchaToken { get; set; } = "";
 
@@ -94,6 +101,7 @@ namespace GeZi.Providers
                 AliyunDeviceId = AliyunDeviceId ?? "",
                 AliyunDevicePrivateKey = AliyunDevicePrivateKey ?? "",
                 PanToken = PanToken ?? "",
+                XunleiRefreshToken = XunleiRefreshToken ?? "",
                 CaptchaToken = CaptchaToken ?? "",
                 DeviceId = DeviceId ?? "",
             };
@@ -117,6 +125,7 @@ namespace GeZi.Providers
             MergeField(changed, "AliyunDeviceId", other.AliyunDeviceId, v => AliyunDeviceId = v, () => AliyunDeviceId);
             MergeField(changed, "AliyunDevicePrivateKey", other.AliyunDevicePrivateKey, v => AliyunDevicePrivateKey = v, () => AliyunDevicePrivateKey);
             MergeField(changed, "PanToken", other.PanToken, v => PanToken = v, () => PanToken);
+            MergeField(changed, "XunleiRefreshToken", other.XunleiRefreshToken, v => XunleiRefreshToken = v, () => XunleiRefreshToken);
             MergeField(changed, "CaptchaToken", other.CaptchaToken, v => CaptchaToken = v, () => CaptchaToken);
             MergeField(changed, "DeviceId", other.DeviceId, v => DeviceId = v, () => DeviceId);
             return changed;
@@ -141,7 +150,8 @@ namespace GeZi.Providers
                     || !string.IsNullOrEmpty(UcCookie)
                     || !string.IsNullOrEmpty(RefreshToken)
                     || !string.IsNullOrEmpty(AccessToken)
-                    || !string.IsNullOrEmpty(PanToken);
+                    || !string.IsNullOrEmpty(PanToken)
+                    || !string.IsNullOrEmpty(XunleiRefreshToken);
             }
         }
     }
@@ -182,7 +192,8 @@ namespace GeZi.Providers
                                             cred.AliyunDeviceId, cred.AliyunDevicePrivateKey);
 
                 case PanKind.Xunlei:
-                    return new XunleiClient(cred.PanToken, cred.CaptchaToken, null, cred.DeviceId);
+                    return new XunleiClient(cred.PanToken, cred.CaptchaToken, null, cred.DeviceId, null,
+                                       cred.XunleiRefreshToken);
 
                 case PanKind.Quark:
                     // 夸克复用已验证的 QuarkClient，用适配器接入统一接口（不重写网络逻辑）。
@@ -219,7 +230,7 @@ namespace GeZi.Providers
                         SupportsPasscode = true,
                         SupportsSubFolder = true,
                         RequiresLogin = true,
-                        Note = "与夸克同一套后端；免转存取链只需登录 Cookie（__puus）。",
+                        Note = "与夸克同一套后端；支持 UC 浏览器扫码登录，免转存取链只需登录 Cookie（__puus）。",
                     };
                 case PanKind.Aliyun:
                     return new PanCapabilities
@@ -230,7 +241,7 @@ namespace GeZi.Providers
                         SupportsPasscode = true,
                         SupportsSubFolder = true,
                         RequiresLogin = true,
-                        Note = "用 refresh_token 鉴权；受账号等级与分享者设置限制。",
+                        Note = "支持阿里云盘 App 扫码登录（refresh_token 可续期）；受账号等级与分享者设置限制。",
                     };
                 case PanKind.Xunlei:
                     return new PanCapabilities
@@ -241,7 +252,8 @@ namespace GeZi.Providers
                         SupportsPasscode = true,
                         SupportsSubFolder = true,
                         RequiresLogin = true,
-                        Note = "取直链需要极验验证码 token —— 客户端会自动申请，无需用户手动操作；"
+                        Note = "支持手机号短信 / 账号密码登录（refresh_token 自动续期）；"
+                             + "取直链需要极验验证码 token，客户端会自动申请；"
                              + "分享文件需先转存到自己的网盘再取链，取完立即清理。",
                     };
                 default:
@@ -258,9 +270,9 @@ namespace GeZi.Providers
                 case PanKind.Uc:
                     return "登录 Cookie（含 __puus）";
                 case PanKind.Aliyun:
-                    return "refresh_token（阿里云盘开放平台/网页登录后取得）";
+                    return "阿里云盘 App 扫码登录，或粘贴 refresh_token";
                 case PanKind.Xunlei:
-                    return "pan_token + x-captcha-token（后者需在浏览器过完滑块验证）";
+                    return "手机号短信 / 账号密码登录，或粘贴 pan_token（Cookie 串可自动识别）";
                 default:
                     return "";
             }

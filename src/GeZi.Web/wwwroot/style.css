@@ -444,6 +444,34 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 .qr-box { display: flex; justify-content: center; padding: 10px 0 6px; }
 .qr-box svg { border-radius: 10px; background: #fff; padding: 8px; }
 .qr-status { text-align: center; color: var(--text-secondary); font-size: 13px; min-height: 20px; }
+.modal-actions { display: flex; justify-content: center; margin-top: 8px; }
+.modal-wide { width: min(420px, 94vw); }
+.pan-col-login { margin-top: 8px; }
+
+/* ── 迅雷登录弹窗 ── */
+.login-tabs { display: flex; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--border); }
+.login-tab {
+  border: none; background: none; cursor: pointer;
+  padding: 7px 14px; font-size: 13px; color: var(--text-secondary);
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.login-tab.active { color: var(--text-primary); font-weight: 600; border-bottom-color: var(--primary); }
+.inline-row { display: flex; gap: 8px; }
+.inline-row .input { flex: 1; min-width: 0; }
+.inline-row .btn { flex: none; }
+.login-submit { width: 100%; justify-content: center; padding: 9px 0; }
+.login-status { font-size: 12px; color: var(--text-secondary); min-height: 18px; margin-top: 10px; text-align: center; }
+.login-status.err { color: var(--danger); }
+.verify-guide {
+  margin-top: 12px; padding: 12px 14px; border-radius: 10px;
+  background: var(--surface-sunken); border: 1px solid var(--border);
+  font-size: 12px; color: var(--text-secondary); line-height: 1.7;
+}
+.verify-guide-title { font-weight: 600; color: var(--text-primary); margin-bottom: 4px; }
+.verify-guide ol { margin: 0; padding-left: 18px; }
+.verify-guide a { color: var(--primary); }
+.paste-fallback { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+.paste-area { height: auto; padding: 8px 10px; resize: vertical; font-size: 12px; }
 
 .hidden { display: none !important; }
 

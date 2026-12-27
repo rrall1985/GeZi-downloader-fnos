@@ -201,6 +201,7 @@ namespace GeZi.SelfTest
         Run("update_asset", TestUpdateAsset);
         Run("credential_merge", TestCredentialMerge);
         Run("credential_writeback", TestCredentialWriteback);
+        Run("embedded_login", TestEmbeddedLogin);
         Run("share_tree_expander", TestShareTreeExpander);
         Run("relative_dir_of", TestRelativeDirOf);
         Run("job_persistence", TestJobPersistence);

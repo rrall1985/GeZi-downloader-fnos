@@ -16,7 +16,8 @@ const CRED_FIELDS = {
     ['aliyunDevicePrivateKey', '设备私钥（64 hex，可选）'],
   ],
   Xunlei: [
-    ['panToken', 'pan_token（Authorization Bearer）'],
+    ['panToken', 'pan_token 或整串 Cookie（自动识别）'],
+    ['xunleiRefreshToken', 'refresh_token（可选，有则自动续期）'],
     ['captchaToken', 'x-captcha-token（可选）'],
     ['deviceId', '设备 ID（可选）'],
   ],
@@ -37,7 +38,7 @@ const TIPS = [
   '「自动」性能模式会按文件大小计算合适的连接数；机械盘会自动压低并发保护硬盘。',
   '中途暂停的任务可以随时继续，不会从头重下；「取消」会立刻清理本地残留。',
   '免转存直链下载不占用网盘空间，直链失效后任务会自动退避重试。',
-  '夸克支持在手机 App 里扫码登录，无需手动抓 Cookie。',
+  '夸克 / UC / 阿里云盘支持扫码登录，迅雷支持短信或账号密码登录，无需手动抓 Cookie。',
   '下载目录就是 NAS 的 downloads 共享目录，可在文件管理里直接查看。',
   '直链被服务端限流时会自动退避，空闲后自动恢复，不用一直盯着。',
   '账号凭据加密保存在 NAS 本地，不会上传到任何第三方。',
@@ -188,6 +189,7 @@ if (DEMO) {
     };
   };
   let mockLogSeq = 0;
+  const mockQrPolls = {};
   let mockLogs = [];
   const mockLog = (level, category, message) => ({
     seq: ++mockLogSeq, at: new Date(Date.now() - (30 - mockLogSeq) * 47000).toISOString(),
@@ -206,7 +208,7 @@ if (DEMO) {
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '2.4.5-fnos.1', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.7',
+      version: '0.0.3', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.7',
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
         { name: '夸克网盘', capabilities: ['免转存', '扫码登录'] },
@@ -288,7 +290,31 @@ if (DEMO) {
       return { entries, lastSeq: mockLogSeq, total: mockLogs.length };
     }
     if (path === 'logs/clear') { mockLogs = []; return {}; }
-    if (path === 'qr/start') return { ok: false, error: '演示模式不支持扫码' };
+    if (path === 'qr/start') {
+      const kind = body.kind || 'Quark';
+      return { ok: true, kind, token: 'demo-' + kind,
+        qrUrl: 'https://example.com/demo-qr/' + kind };
+    }
+    if (path === 'qr/poll') {
+      const n = (mockQrPolls[body.token] = (mockQrPolls[body.token] || 0) + 1);
+      if (n === 1) return { ok: true, stage: 'WaitingScan' };
+      if (n === 2) return { ok: true, stage: 'ScannedWaitConfirm' };
+      return { ok: true, loggedIn: true, stage: 'LoggedIn', message: '演示模式：扫码登录成功' };
+    }
+    if (path === 'login/xunlei/sms/send') {
+      // 演示：13800000000 触发安全验证引导向导预览
+      if (body.mobile === '13800000000')
+        return { ok: false, verificationRequired: true, error: '迅雷要求安全验证（演示）' };
+      return { ok: true, sessionId: 'demo-sms', message: '验证码已发送（演示模式，任意验证码可登录）' };
+    }
+    if (path === 'login/xunlei/sms/verify' || path === 'login/xunlei/password')
+      return { ok: true, loggedIn: true, message: '演示模式：迅雷登录成功' };
+    if (path === 'accounts' && opts.method === 'POST') {
+      mockAccounts.push({ id: 'demo-' + Date.now(), kind: body.kind,
+        kindName: PAN_NAME[body.kind], label: body.label || PAN_NAME[body.kind],
+        hasCredential: true });
+      return { ok: true, warning: '' };
+    }
     if (opts.method === 'DELETE') { mockAccounts.length = 0; return {}; }
     return {};
   };
@@ -373,8 +399,15 @@ function refreshAccountsView() {
     const status = mine.length
       ? mine.map(a => `<div class="pan-col-status"><span class="${a.hasCredential ? 'ok' : 'miss'}">${a.hasCredential ? '已登录' : '凭据缺失'}</span> · ${esc(a.label || '未命名')}</div>`).join('')
       : '<div class="pan-col-status">未登录</div>';
-    return `<div class="pan-col"><div class="pan-col-name">${PAN_NAME[kind]}</div>${status}</div>`;
+    const loginBtn = kind === 'Xunlei'
+      ? '<button class="btn secondary sm pan-col-login" data-login="Xunlei">短信 / 密码登录</button>'
+      : `<button class="btn secondary sm pan-col-login" data-qr="${kind}">扫码登录</button>`;
+    return `<div class="pan-col"><div class="pan-col-name">${PAN_NAME[kind]}</div>${status}${loginBtn}</div>`;
   }).join('');
+  $('panColumns').querySelectorAll('button[data-qr]').forEach(b =>
+    b.onclick = () => startQrLogin(b.dataset.qr));
+  $('panColumns').querySelectorAll('button[data-login]').forEach(b =>
+    b.onclick = openXunleiLogin);
   // 账号卡片
   const list = $('accountList');
   if (!accounts.length) {
@@ -439,6 +472,51 @@ function renderCredFields() {
       <input id="f_${key}" data-key="${key}" type="text" autocomplete="off" class="input">
     </div>`).join('');
   $('credHint').textContent = CRED_HINT[kind] || '';
+  // 粘贴自动识别提示：夸克/UC 检查 __pus/__puus，迅雷从 Cookie 串提取字段
+  const cookieInput = $('f_quarkCookie') || $('f_ucCookie');
+  if (cookieInput) cookieInput.oninput = () => {
+    const v = cookieInput.value;
+    if (!v.trim()) { $('credHint').textContent = CRED_HINT[kind]; return; }
+    const hasPus = /__pus\s*=\s*[^;\s]+/.test(v);
+    const hasPuus = /__puus\s*=\s*[^;\s]+/.test(v);
+    $('credHint').textContent = hasPus && hasPuus
+      ? '已识别完整 Cookie（__pus 与 __puus 齐全）。'
+      : !hasPuus
+        ? '未识别到 __puus（当前登录态），保存后可能无法使用；建议改用扫码登录。'
+        : '缺少 __pus（长效凭证），登录态数小时后会失效；建议复制完整 Cookie 或改用扫码登录。';
+  };
+  const panInput = $('f_panToken');
+  if (panInput) panInput.oninput = () => {
+    const parsed = parseXunleiPaste(panInput.value);
+    if (!panInput.value.trim()) { $('credHint').textContent = CRED_HINT.Xunlei; return; }
+    if (parsed.panToken) {
+      if (parsed.deviceId && $('f_deviceId') && !$('f_deviceId').value)
+        $('f_deviceId').value = parsed.deviceId;
+      if (parsed.captchaToken && $('f_captchaToken') && !$('f_captchaToken').value)
+        $('f_captchaToken').value = parsed.captchaToken;
+      $('credHint').textContent = '已识别 pan_token'
+        + (parsed.deviceId ? ' 与 deviceid' : '（未识别到 deviceid，保存后可能需重新登录）') + '。';
+    } else {
+      $('credHint').textContent = '未识别到 pan_token，请粘贴登录后的完整 Cookie 串或 Authorization 头。';
+    }
+  };
+}
+
+/* 迅雷粘贴识别（与后端 LoginPasteParser 同规则） */
+function parseXunleiPaste(text) {
+  const s = String(text || '');
+  const grab = (re) => { const m = s.match(re); return m ? m[1].trim() : ''; };
+  let panToken = grab(/pan_token\s*=\s*([^;\s"']+)/i)
+    || grab(/Bearer\s+([A-Za-z0-9_\-\.]+)/i);
+  if (!panToken) {
+    const jwt = s.match(/eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+/);
+    if (jwt && !/[=;]/.test(s)) panToken = jwt[0];
+  }
+  return {
+    panToken,
+    deviceId: grab(/(?:deviceid|device_id)\s*=\s*([^;\s"']+)/i),
+    captchaToken: grab(/(?:x-captcha-token|captcha_token)\s*[:=]\s*([^;\s"']+)/i),
+  };
 }
 $('accKind').onchange = renderCredFields;
 $('addAccountBtn').onclick = () => {
@@ -450,7 +528,8 @@ $('saveAccountBtn').onclick = async () => {
   const body = { kind: $('accKind').value, label: $('accLabel').value };
   $('credFields').querySelectorAll('input[data-key]').forEach(i => body[i.dataset.key] = i.value.trim());
   try {
-    await post('accounts', body);
+    const saved = await post('accounts', body);
+    if (saved && saved.warning) island(saved.warning, 'error');
     $('accountForm').classList.add('hidden');
     $('accLabel').value = '';
     $('credFields').querySelectorAll('input').forEach(i => i.value = '');
@@ -689,51 +768,217 @@ function renderTasks(all) {
 $('refreshTasksBtn').onclick = loadTasks;
 $('pendingBtn').onclick = () => $('resumePendingBtn').click();
 
-/* ── 夸克扫码登录（两个入口共用） ── */
-async function startQrLogin() {
+/* ── 扫码登录（夸克 / UC / 阿里云盘共用弹窗，文案按网盘切换） ── */
+let qrKind = 'Quark';
+let qrPolling = false;
+async function startQrLogin(kind = 'Quark') {
+  qrKind = QR_LOGIN_TEXT[kind] ? kind : 'Quark';
+  const text = QR_LOGIN_TEXT[qrKind];
+  $('qrTitle').textContent = text.title;
   $('qrModal').classList.remove('hidden');
   $('qrCanvas').innerHTML = '';
+  $('qrRefreshBtn').classList.add('hidden');
   $('qrStatus').textContent = '正在获取二维码…';
+  clearInterval(qrPollTimer);
   try {
-    const r = await post('qr/start');
+    const r = await post('qr/start', { kind: qrKind });
     if (!r.ok) throw new Error(r.error || '获取二维码失败');
     const qr = qrcode(0, 'M');
     qr.addData(r.qrUrl);
     qr.make();
     $('qrCanvas').innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2 });
-    $('qrStatus').textContent = '请用夸克 App 扫码并在手机上确认';
-    clearInterval(qrPollTimer);
+    $('qrStatus').textContent = text.scan;
     qrPollTimer = setInterval(async () => {
+      if (qrPolling) return;
+      qrPolling = true;
       try {
-        const p = await post('qr/poll', { token: r.token });
+        const p = await post('qr/poll', { token: r.token, kind: qrKind });
         if (p.loggedIn) {
           clearInterval(qrPollTimer);
           $('qrModal').classList.add('hidden');
-          island('夸克扫码登录成功', 'success');
+          island(p.message || (PAN_NAME[qrKind] + '扫码登录成功'), 'success');
           await refreshAll();
         } else if (p.stage === 'Expired') {
           clearInterval(qrPollTimer);
-          $('qrStatus').textContent = '二维码已过期，请关闭后重试';
+          $('qrStatus').textContent = p.error || '二维码已过期，请重新获取';
+          $('qrRefreshBtn').classList.remove('hidden');
         } else if (p.stage === 'ScannedWaitConfirm') {
           $('qrStatus').textContent = '已扫码，请在手机上点确认…';
         } else if (p.error) {
           clearInterval(qrPollTimer);
           $('qrStatus').textContent = p.error;
+          $('qrRefreshBtn').classList.remove('hidden');
         }
       } catch (e) {
         clearInterval(qrPollTimer);
         $('qrStatus').textContent = e.message;
+        $('qrRefreshBtn').classList.remove('hidden');
+      } finally {
+        qrPolling = false;
       }
-    }, 3000);
+    }, 2500);
   } catch (e) {
     $('qrStatus').textContent = e.message;
+    $('qrRefreshBtn').classList.remove('hidden');
   }
 }
-$('qrLoginBtn').onclick = startQrLogin;
-$('qrLoginBtn2').onclick = startQrLogin;
+$('qrLoginBtn').onclick = () => startQrLogin('Quark');
+$('qrLoginBtn2').onclick = () => startQrLogin('Quark');
+$('qrRefreshBtn').onclick = () => startQrLogin(qrKind);
 $('closeQrBtn').onclick = () => {
   clearInterval(qrPollTimer);
   $('qrModal').classList.add('hidden');
+};
+
+/* ── 迅雷登录（短信 / 账号密码 + 安全验证向导 + 粘贴兜底） ── */
+let xlSmsSessionId = '';
+let xlCountdownTimer = null;
+function xlSetStatus(msg, isError) {
+  const el = $('xlStatus');
+  el.textContent = msg || '';
+  el.className = 'login-status' + (isError ? ' err' : '');
+}
+function xlShowVerifyGuide(show) {
+  $('xlVerifyGuide').classList.toggle('hidden', !show);
+  if (show) $('xlPasteBox').classList.remove('hidden');
+}
+function openXunleiLogin() {
+  $('xunleiModal').classList.remove('hidden');
+  xlSetStatus('');
+  xlShowVerifyGuide(false);
+}
+function closeXunleiLogin() {
+  $('xunleiModal').classList.add('hidden');
+  $('xlPassword').value = '';
+  clearInterval(xlCountdownTimer);
+  $('xlSendCodeBtn').disabled = false;
+  $('xlSendCodeBtn').textContent = '发送验证码';
+}
+$('closeXunleiBtn').onclick = closeXunleiLogin;
+function xlSwitchTab(sms) {
+  $('xlTabSms').classList.toggle('active', sms);
+  $('xlTabPassword').classList.toggle('active', !sms);
+  $('xlSmsForm').classList.toggle('hidden', !sms);
+  $('xlPasswordForm').classList.toggle('hidden', sms);
+  xlSetStatus('');
+}
+$('xlTabSms').onclick = () => xlSwitchTab(true);
+$('xlTabPassword').onclick = () => xlSwitchTab(false);
+
+async function xlHandleResult(r) {
+  if (r && r.verificationRequired) {
+    xlSetStatus(r.error || '迅雷要求安全验证', true);
+    xlShowVerifyGuide(true);
+    return;
+  }
+  if (r && r.loggedIn) {
+    closeXunleiLogin();
+    island(r.message || '迅雷云盘登录成功', 'success');
+    await refreshAll();
+    return;
+  }
+  xlSetStatus((r && (r.error || r.message)) || '登录失败，请重试', true);
+}
+
+$('xlSendCodeBtn').onclick = async () => {
+  const mobile = $('xlMobile').value.trim();
+  if (!/^1\d{10}$/.test(mobile.replace(/^\+?86/, ''))) {
+    xlSetStatus('请输入正确的手机号（11 位，1 开头）', true);
+    return;
+  }
+  const btn = $('xlSendCodeBtn');
+  btn.disabled = true;
+  xlSetStatus('正在发送验证码…');
+  try {
+    const r = await post('login/xunlei/sms/send', { mobile });
+    if (r.ok) {
+      xlSmsSessionId = r.sessionId;
+      xlSetStatus(r.message || '验证码已发送');
+      xlShowVerifyGuide(false);
+      let left = 60;
+      btn.textContent = left + ' 秒后重发';
+      clearInterval(xlCountdownTimer);
+      xlCountdownTimer = setInterval(() => {
+        left--;
+        if (left <= 0) {
+          clearInterval(xlCountdownTimer);
+          btn.disabled = false;
+          btn.textContent = '发送验证码';
+        } else {
+          btn.textContent = left + ' 秒后重发';
+        }
+      }, 1000);
+      $('xlCode').focus();
+    } else {
+      btn.disabled = false;
+      await xlHandleResult(r);
+    }
+  } catch (e) {
+    btn.disabled = false;
+    xlSetStatus(e.message, true);
+  }
+};
+$('xlSmsLoginBtn').onclick = async () => {
+  const code = $('xlCode').value.trim();
+  if (!xlSmsSessionId) { xlSetStatus('请先发送验证码', true); return; }
+  if (!code) { xlSetStatus('请输入短信验证码', true); return; }
+  const btn = $('xlSmsLoginBtn');
+  btn.disabled = true;
+  xlSetStatus('正在登录…');
+  try {
+    await xlHandleResult(await post('login/xunlei/sms/verify',
+      { sessionId: xlSmsSessionId, code }));
+  } catch (e) {
+    xlSetStatus(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
+$('xlPasswordLoginBtn').onclick = async () => {
+  const account = $('xlAccount').value.trim();
+  const password = $('xlPassword').value;
+  if (!account || !password) { xlSetStatus('请输入迅雷账号和密码', true); return; }
+  const btn = $('xlPasswordLoginBtn');
+  btn.disabled = true;
+  xlSetStatus('正在登录…');
+  try {
+    await xlHandleResult(await post('login/xunlei/password', { account, password }));
+  } catch (e) {
+    xlSetStatus(e.message, true);
+  } finally {
+    $('xlPassword').value = '';
+    btn.disabled = false;
+  }
+};
+$('xlPasteToggle').onclick = () => $('xlPasteBox').classList.toggle('hidden');
+$('xlPasteText').oninput = () => {
+  const parsed = parseXunleiPaste($('xlPasteText').value);
+  $('xlPasteHint').textContent = !$('xlPasteText').value.trim() ? ''
+    : parsed.panToken
+      ? '已识别 pan_token' + (parsed.deviceId ? ' 与 deviceid' : '（未识别到 deviceid）')
+        + '，点「识别并保存」即可。'
+      : '未识别到 pan_token，请粘贴登录后的完整 Cookie 串。';
+};
+$('xlPasteSaveBtn').onclick = async () => {
+  const parsed = parseXunleiPaste($('xlPasteText').value);
+  if (!parsed.panToken) {
+    xlSetStatus('未识别到 pan_token，请粘贴登录后的完整 Cookie 串', true);
+    return;
+  }
+  try {
+    const saved = await post('accounts', {
+      kind: 'Xunlei', label: '迅雷云盘（粘贴登录）',
+      panToken: parsed.panToken, deviceId: parsed.deviceId,
+      captchaToken: parsed.captchaToken,
+    });
+    if (saved && saved.warning) island(saved.warning, 'error');
+    $('xlPasteText').value = '';
+    closeXunleiLogin();
+    island('迅雷账号已保存（粘贴登录态约 2 小时有效，过期后请重新粘贴或用短信登录）', 'success');
+    await refreshAll();
+  } catch (e) {
+    xlSetStatus(e.message, true);
+  }
 };
 
 
