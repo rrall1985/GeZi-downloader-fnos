@@ -29,6 +29,11 @@ const CRED_HINT = {
   Xunlei: '从浏览器抓包获取 Authorization Bearer token；x-captcha-token 需过滑块验证。',
 };
 const PAN_NAME = { Quark: '夸克网盘', Uc: 'UC 网盘', Aliyun: '阿里云盘', Xunlei: '迅雷云盘' };
+const QR_LOGIN_TEXT = {
+  Quark: { title: '夸克网盘扫码登录', scan: '请用夸克 App 扫码登录' },
+  Uc: { title: 'UC 网盘扫码登录', scan: '请用 UC 浏览器扫码登录' },
+  Aliyun: { title: '阿里云盘扫码登录', scan: '请用阿里云盘 App 扫码登录' },
+};
 const STATE_TEXT = {
   queued: '排队中', downloading: '下载中', paused: '已暂停', pending: '待续传',
   completed: '已完成', cancelled: '已取消', error: '失败',
@@ -209,7 +214,7 @@ if (DEMO) {
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '0.0.4', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
+      version: '0.0.5', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
       viaGateway: true, webPasswordConfigured: false, standaloneNoPasswordWarning: false,
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
@@ -220,9 +225,9 @@ if (DEMO) {
       ],
     };
     if (path === 'update/check') return {
-      ok: true, currentVersion: '0.0.4', latestVersion: '0.0.4', hasUpdate: false,
+      ok: true, currentVersion: '0.0.5', latestVersion: '0.0.5', hasUpdate: false,
       releaseUrl: 'https://github.com/rrall1985/GeZi-downloader-fnos/releases',
-      message: '已是最新版本 v0.0.4（演示模式）',
+      message: '已是最新版本 v0.0.5（演示模式）',
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
@@ -869,7 +874,13 @@ $('pendingBtn').onclick = () => $('resumePendingBtn').click();
 /* ── 扫码登录（夸克 / UC / 阿里云盘共用弹窗，文案按网盘切换） ── */
 let qrKind = 'Quark';
 let qrPolling = false;
+let qrStartAt = 0;
 async function startQrLogin(kind = 'Quark') {
+  // onclick 与事件委托兜底可能同一次点击双触发，1 秒内同网盘只启动一次
+  const now = Date.now();
+  if (now - qrStartAt < 1000 && QR_LOGIN_TEXT[kind] && kind === qrKind
+      && !$('qrModal').classList.contains('hidden')) return;
+  qrStartAt = now;
   qrKind = QR_LOGIN_TEXT[kind] ? kind : 'Quark';
   const text = QR_LOGIN_TEXT[qrKind];
   $('qrTitle').textContent = text.title;
@@ -922,6 +933,12 @@ async function startQrLogin(kind = 'Quark') {
 }
 $('qrLoginBtn').onclick = () => startQrLogin('Quark');
 $('qrLoginBtn2').onclick = () => startQrLogin('Quark');
+// 兜底：直接绑定若因脚本局部错误未执行，事件委托仍能响应三个扫码入口
+document.addEventListener('click', (e) => {
+  const qrBtn = e.target.closest?.('button[data-qr]');
+  if (qrBtn) { startQrLogin(qrBtn.dataset.qr); return; }
+  if (e.target.closest?.('#qrLoginBtn, #qrLoginBtn2')) startQrLogin('Quark');
+});
 $('qrRefreshBtn').onclick = () => startQrLogin(qrKind);
 $('closeQrBtn').onclick = () => {
   clearInterval(qrPollTimer);
