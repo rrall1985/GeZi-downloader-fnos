@@ -86,13 +86,21 @@ namespace GeZi.Providers.Quark
         {
         }
 
-        public QuarkClient(string cookie, PanKind kind)
+        /// <param name="apiBase">
+        /// API 根地址。默认用真实端点；传别的值可以让客户端指向本地 mock 服务器，
+        /// 从而在**不需要账号**的情况下验证取链编排（与 <c>UcDriveClient</c> 同款注入点）。
+        /// </param>
+        public QuarkClient(string cookie, PanKind kind, string apiBase = null)
         {
             _kind = kind;
             bool uc = kind == PanKind.Uc;
-            _apiBase = uc ? UcConstants.ApiBase : QuarkConstants.ApiBase;
+            _apiBase = string.IsNullOrEmpty(apiBase)
+                ? (uc ? UcConstants.ApiBase : QuarkConstants.ApiBase)
+                : apiBase.TrimEnd('/');
             _pr = uc ? UcConstants.Pr : "ucpro";
-            _accountUrl = uc ? UcConstants.AccountInfoUrl : QuarkConstants.AccountUrl;
+            _accountUrl = string.IsNullOrEmpty(apiBase)
+                ? (uc ? UcConstants.AccountInfoUrl : QuarkConstants.AccountUrl)
+                : _apiBase + "/account/info";
             // 会话层按 Kind 注入对应的 UA / Referer / Origin / Sec-Fetch-Site，
             // 同时保留原有的节流与退避重试（两条网盘共用同一份底座）。
             _session = new QuarkSession(cookie, DecompressionMethods.None, kind);
@@ -138,6 +146,21 @@ namespace GeZi.Providers.Quark
         /// 只用于「值一次真机响应就能定论」的字段/键名探测，不写业务数据。
         /// </summary>
         public static Action<string> Diag;
+
+        /// <summary>诊断日志的安全出口：脱敏后再交给宿主，出口坏了不影响业务。</summary>
+        internal static void DiagLog(string msg)
+        {
+            try
+            {
+                Action<string> sink = Diag;
+                if (sink != null && !string.IsNullOrEmpty(msg))
+                    sink(LogRedactor.Redact(msg));
+            }
+            catch
+            {
+                // 诊断通道坏了不能影响取链
+            }
+        }
 
         private void RequireLogin(string operation)
         {
@@ -293,29 +316,55 @@ namespace GeZi.Providers.Quark
                 _session.SetCookie(c.Key, c.Value);
             }
 
-            try
-            {
-                return Deserialize(resp.Body);
-            }
-            catch (Exception dex)
-            {
-                string hint = AuthHint(resp.StatusCode);
-                if (hint != null)
-                    throw new QuarkApiException(hint, null, null, resp.StatusCode);
+            return ParseApiResponse(resp.Body, resp.StatusCode);
+        }
 
-                // 🚨🚨 2026-11-01（用户报「UC 网盘无法正常获取文件目录」）：
-                // 原来这里把**解析异常**吞掉，只抛出「HTTP 200: {响应体前200字符}」——
-                // 于是服务端明明返回 200 + code:0（成功），界面却报"加载目录失败"，
-                // 而且响应体被截断，完全看不出真因。
-                // 现在把解析异常的**类型与消息**一并带上，才能定位是长度/数值溢出还是字符问题。
-                string snippet = resp.Body ?? "";
-                if (snippet.Length > 200)
-                    snippet = snippet.Substring(0, 200);
-                throw new QuarkApiException(
-                    "HTTP " + resp.StatusCode + "（响应解析失败: "
-                    + dex.GetType().Name + ": " + dex.Message + "）: " + snippet,
-                    null, null, resp.StatusCode);
-            }
+        /// <summary>
+        /// 解析一个 API 响应体；非 JSON / 空体时按上游语义抛
+        /// <see cref="QuarkApiException"/> 并带上 HTTP 状态码。
+        /// <para>
+        /// 🚨 fnOS 移植的真 bug：上游用 JavaScriptSerializer，遇到 412/403 的
+        /// HTML 页、空体等非 JSON 响应会**抛异常**，<c>RequestCoreAsync</c> 的
+        /// catch 把它翻成带 HttpStatus 的 <see cref="QuarkApiException"/>，
+        /// <c>RequestAsync</c> 的 401/412 鉴权重试（RefreshPuus + QuickValidate）
+        /// 才能触发。移植版 <see cref="PanJson.Deserialize"/> 解析失败返回
+        /// null 不抛，于是非 JSON 响应一路变成 null，Check() 只报
+        /// 「接口返回异常」，HTTP 状态码丢失、鉴权重试永不触发。
+        /// 这里把「解析结果为 null」重新变成带状态码的异常，恢复上游语义。
+        /// </para>
+        /// <para>
+        /// 响应体片段**不进异常文案**（可能含直链/令牌）；只报状态码、
+        /// AuthHint 中文提示与响应体长度/是否疑似网页，足够分级定位。
+        /// JSON 正常但 code 非 0 的路径不变，仍由 Check() 带 code/message 抛。
+        /// </para>
+        /// </summary>
+        internal static object ParseApiResponse(string body, int httpStatus)
+        {
+            object parsed = Deserialize(body);
+            if (parsed != null)
+                return parsed;
+
+            string hint = AuthHint(httpStatus);
+            if (hint != null)
+                throw new QuarkApiException(hint, null, null, httpStatus);
+
+            string text = body ?? "";
+            string shape = text.Trim().Length == 0
+                ? "响应体为空"
+                : (LooksLikeHtml(text) ? "响应体疑似网页而非数据" : "响应体不是 JSON");
+            throw new QuarkApiException(
+                "接口返回异常（HTTP " + httpStatus + "，" + shape
+                + "，共 " + text.Length + " 字符）",
+                null, null, httpStatus);
+        }
+
+        private static bool LooksLikeHtml(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+                return false;
+            string head = s.TrimStart();
+            return head.StartsWith("<", StringComparison.Ordinal)
+                || head.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>纯底层请求，不处理鉴权重试。</summary>
@@ -370,17 +419,9 @@ namespace GeZi.Providers.Quark
                     }, 3, token).ConfigureAwait(false))
                     {
                         string raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                        try
-                        {
-                            return Deserialize(raw);
-                        }
-                        catch (Exception)
-                        {
-                            string hint = AuthHint((int)resp.StatusCode);
-                            throw new QuarkApiException(
-                                hint ?? ("HTTP " + (int)resp.StatusCode + ": " + resp.ReasonPhrase),
-                                null, null, (int)resp.StatusCode);
-                        }
+                        // 非 JSON / 空体在这里抛带 HttpStatus 的异常（见 ParseApiResponse），
+                        // RequestAsync 的 401/412 鉴权重试靠它触发；不能再让 null 流到 Check()。
+                        return ParseApiResponse(raw, (int)resp.StatusCode);
                     }
                 }
                 catch (QuarkApiException)
@@ -1155,7 +1196,7 @@ namespace GeZi.Providers.Quark
             };
 
             object lastRes = null;
-            string lastErr = null;
+            QuarkApiException lastEx = null;
             List<DownloadLink> best = null;
 
             for (int ai = 0; ai < attempts.Length; ai++)
@@ -1187,7 +1228,10 @@ namespace GeZi.Providers.Quark
                 }
                 catch (QuarkApiException ex)
                 {
-                    lastErr = ex.Message;
+                    // 保留整个异常（code/status/HttpStatus），不要只留 Message：
+                    // 上层逐文件回退与最终报错都要靠它说明具体原因。
+                    lastEx = ex;
+                    DiagLog("分享取链入口" + (ai + 1) + "失败 " + ex.Describe());
                 }
             }
 
@@ -1195,7 +1239,9 @@ namespace GeZi.Providers.Quark
                 return best;
             if (lastRes != null)
                 return ParseDownloadData(Get(AsDict(lastRes), "data"));
-            throw new QuarkApiException(lastErr ?? "获取分享直链失败");
+            if (lastEx != null)
+                throw lastEx;
+            throw new QuarkApiException("获取分享直链失败");
         }
 
         /// <summary>
@@ -1576,7 +1622,9 @@ namespace GeZi.Providers.Quark
             if (string.IsNullOrEmpty(stripped))
                 return false;
 
-            string configUrl = _kind == PanKind.Uc ? UcConstants.ConfigUrl : QuarkConstants.ConfigUrl;
+            // 由 _apiBase + _pr 推导（生产环境与 QuarkConstants/UcConstants.ConfigUrl 逐字一致），
+            // 这样 apiBase 注入 mock 时续期请求也不会打到真实端点。
+            string configUrl = _apiBase + "/1/clouddrive/config?pr=" + _pr + "&fr=pc";
 
             // UC 的 config 也在 pc-api.uc.cn 上，同样被 TLS 指纹拦，必须走 OpenSSL 通道。
             // 这里不能用临时 QuarkSession（那条路是原生 HttpClient），要直接拿 stripped 拼头。

@@ -50,6 +50,23 @@ namespace GeZi.Providers.Uc
         private readonly QuarkSession _session;
         private readonly string _apiBase;
         private string _accountName = "";
+
+        /// <summary>诊断日志出口（宿主启动时接到 WebLog）。默认 null = 不产生输出。</summary>
+        public static Action<string> DiagSink { get; set; }
+
+        private static void DiagLog(string msg)
+        {
+            try
+            {
+                Action<string> sink = DiagSink;
+                if (sink != null && !string.IsNullOrEmpty(msg))
+                    sink(LogRedactor.Redact(msg));
+            }
+            catch
+            {
+                // 诊断通道坏了不能影响取链
+            }
+        }
         /// <summary>账号头像 URL（account/info 的 <c>avatarUri</c>），没设头像时为空串。</summary>
         private string _avatarUrl = "";
         private bool _disposed;
@@ -200,6 +217,18 @@ namespace GeZi.Providers.Uc
             if (string.IsNullOrEmpty(stoken))
                 throw new QuarkApiException("分享链接无效或提取码错误（未取到分享凭证）。");
 
+            return await ListShareWithStokenAsync(shareRef, stoken, parentFid, cancel)
+                .ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// 用**指定 stoken** 列分享目录。逐文件重解析回退必须用它：
+        /// 列目录拿到的 share_fid_token 只与列目录时用的 stoken 会话配对，
+        /// 若列完再新取一个 stoken 去取链，又回到「新 stoken + 旧 token」的错配。
+        /// </summary>
+        private async Task<IReadOnlyList<PanFileEntry>> ListShareWithStokenAsync(
+            PanShareRef shareRef, string stoken, string parentFid, CancellationToken cancel)
+        {
             var merged = new List<PanFileEntry>();
             for (int page = 1; page <= 200; page++)
             {
@@ -289,6 +318,64 @@ namespace GeZi.Providers.Uc
                 tokens.Add(f.Token ?? "");
             }
 
+            // ① 批量取链：新 stoken + 解析时的旧 share_fid_token（与夸克同构的错配风险）。
+            //    批量失败不能直接抛 —— 下面逐文件重解析，用配对的新 stoken + 新 token 再取。
+            var batch = await TryShareDownloadBatchAsync(
+                fids, tokens, shareRef.ShareId, stoken, cancel).ConfigureAwait(false);
+            var plan = ShareLinkFallback.Plan(files, batch.links);
+            if (plan.missing.Count == 0)
+                return ShareLinkFallback.InFileOrder(files, plan.byIndex);
+
+            string lastError = batch.error != null
+                ? "批量取链失败: " + batch.error.Describe()
+                : "批量取链无可用直链";
+            DiagLog("UC 分享批量取链未全成功，转逐文件重解析 " + lastError);
+
+            // ② 逐文件回退。UC 的分享列表是 POST v2/detail，与 QuarkClient(Kind=Uc)
+            //    的 GET detail 不同，所以不能直接复用 ResolveShareLinkAsync，
+            //    在这里用 UC 自己的端点做同样的「重解析换配对凭证 → 单文件取链」。
+            foreach (int i in plan.missing)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var file = files[i];
+                var one = await ResolveUcShareLinkAsync(shareRef, file, cancel)
+                    .ConfigureAwait(false);
+                if (one.link != null)
+                {
+                    plan.byIndex[i] = one.link;
+                }
+                else if (!string.IsNullOrEmpty(one.error))
+                {
+                    lastError = one.error;
+                    DiagLog("UC 分享逐文件取链失败 file=" + (file.Name ?? "") + " " + one.error);
+                }
+            }
+
+            var result = ShareLinkFallback.InFileOrder(files, plan.byIndex);
+            if (result.Count > 0)
+            {
+                if (result.Count < files.Count)
+                    DiagLog("UC 分享取链部分成功 " + result.Count + "/" + files.Count
+                        + "，最后失败原因: " + lastError);
+                return result;
+            }
+
+            throw new QuarkApiException(
+                "获取 UC 分享直链失败（批量与逐文件重解析均失败）: " + lastError,
+                batch.error != null ? batch.error.Code : null,
+                batch.error != null ? batch.error.Status : null,
+                batch.error != null ? batch.error.HttpStatus : null);
+        }
+
+        /// <summary>
+        /// 一批（或单个）分享文件三入口取链。成功返回可用链；
+        /// 全部入口失败返回 (null, 最后一次异常)，不抛 —— 由调用方决定回退还是报错。
+        /// 接口返回成功但无可用链时 links 为空列表、error 为 null。
+        /// </summary>
+        private async Task<(List<DownloadLink> links, QuarkApiException error)> TryShareDownloadBatchAsync(
+            IList<string> fids, IList<string> tokens, string shareId, string stoken,
+            CancellationToken cancel)
+        {
             var attempts = new[]
             {
                 UcDownloadQuery("entry", "ft"),
@@ -297,16 +384,16 @@ namespace GeZi.Providers.Uc
             };
 
             List<DownloadLink> best = null;
-            string lastErr = null;
+            QuarkApiException lastEx = null;
             object lastRes = null;
 
-            foreach (var q in attempts)
+            for (int ai = 0; ai < attempts.Length; ai++)
             {
                 try
                 {
                     var res = await RequestAsync(HttpMethod.Post,
-                        _apiBase + "/1/clouddrive/file/download", q,
-                        new { fids = fids, fids_token = tokens, pwd_id = shareRef.ShareId, stoken = stoken },
+                        _apiBase + "/1/clouddrive/file/download", attempts[ai],
+                        new { fids = fids, fids_token = tokens, pwd_id = shareId, stoken = stoken },
                         cancel).ConfigureAwait(false);
 
                     Check(res, "获取分享直链");
@@ -318,17 +405,102 @@ namespace GeZi.Providers.Uc
                     }
                     lastRes = res;
                 }
+                catch (PasscodeRequiredException)
+                {
+                    throw;   // 提取码问题换入口也救不回来
+                }
                 catch (QuarkApiException ex)
                 {
-                    lastErr = ex.Message;
+                    lastEx = ex;
+                    DiagLog("UC 分享取链入口" + (ai + 1) + "失败 " + ex.Describe());
                 }
             }
 
             if (best != null)
-                return best;
+                return (best, (QuarkApiException)null);
             if (lastRes != null)
-                return ParseDownloadData(PanJson.Get(lastRes, "data"));
-            throw new QuarkApiException(lastErr ?? "获取 UC 分享直链失败。");
+                return (ParseDownloadData(PanJson.Get(lastRes, "data")), (QuarkApiException)null);
+            return ((List<DownloadLink>)null, lastEx);
+        }
+
+        /// <summary>
+        /// 单文件重解析取链：新 stoken → 沿相对目录逐级进目录（全程同一 stoken）→
+        /// 按 fid 找新 share_fid_token → 用这对配对凭证单文件取链。
+        /// </summary>
+        private async Task<(DownloadLink link, string error)> ResolveUcShareLinkAsync(
+            PanShareRef shareRef, PanFileEntry file, CancellationToken cancel)
+        {
+            try
+            {
+                string stoken = await GetStokenAsync(shareRef.ShareId, shareRef.Passcode, cancel)
+                    .ConfigureAwait(false);
+                if (string.IsNullOrEmpty(stoken))
+                    return ((DownloadLink)null,
+                        "重解析失败：未取到新 stoken（分享可能已取消或提取码错误）");
+
+                string pdir = string.IsNullOrEmpty(shareRef.StartFid) ? "0" : shareRef.StartFid;
+                foreach (string seg in ShareRelPath.Segments(ShareLinkFallback.ShareRelDirOf(file)))
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    var entries = await ListShareWithStokenAsync(shareRef, stoken, pdir, cancel)
+                        .ConfigureAwait(false);
+                    PanFileEntry dir = null;
+                    foreach (var e in entries)
+                    {
+                        if (e.IsDir && (e.Name == seg || PathUtil.SanitizeFileName(e.Name) == seg))
+                        {
+                            dir = e;
+                            break;
+                        }
+                    }
+                    if (dir == null)
+                        return ((DownloadLink)null,
+                            "重解析失败：在分享内找不到目录「" + seg + "」（可能已被改名、移动或删除）");
+                    pdir = dir.Fid;
+                }
+
+                var finalEntries = await ListShareWithStokenAsync(shareRef, stoken, pdir, cancel)
+                    .ConfigureAwait(false);
+                PanFileEntry target = null;
+                foreach (var e in finalEntries)
+                {
+                    // 只按 fid 定位（fid 在分享内唯一）；不叠加 IsDir 判据 ——
+                    // UC 条目缺 file_type 时 NormalizeEntry 会把文件也判成目录，
+                    // 叠加判据会让明明在目录里的文件「找不到」。
+                    if (e.Fid == file.Fid)
+                    {
+                        target = e;
+                        break;
+                    }
+                }
+                if (target == null || string.IsNullOrEmpty(target.Token))
+                    return ((DownloadLink)null,
+                        "重解析失败：目录内按 fid 找不到目标文件，或新 share_fid_token 为空");
+
+                var one = await TryShareDownloadBatchAsync(
+                    new List<string> { file.Fid },
+                    new List<string> { target.Token },
+                    shareRef.ShareId, stoken, cancel).ConfigureAwait(false);
+                if (one.links != null)
+                {
+                    foreach (var l in one.links)
+                    {
+                        if (!string.IsNullOrEmpty(l.DownloadUrl))
+                            return (ShareLinkFallback.Assemble(file, l.DownloadUrl), (string)null);
+                    }
+                }
+                return ((DownloadLink)null, one.error != null
+                    ? "重解析换新凭证后取链仍失败: " + one.error.Describe()
+                    : "重解析换新凭证后取链仍无可用直链");
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (QuarkApiException ex)
+            {
+                return ((DownloadLink)null, "自动重新解析分享失败: " + ex.Describe());
+            }
         }
 
         /// <summary>取自己网盘内文件的直链（已转存/自有文件，不需要 stoken）。</summary>
@@ -708,13 +880,18 @@ namespace GeZi.Providers.Uc
                 {
                     // 服务端在登录态无效时会返回 HTML（登录页），而不是 JSON。
                     // 这种情况必须明确告诉用户"是登录态问题"，否则会被误判成接口坏了。
+                    // 异常带 HttpStatus，响应体片段不进文案（可能含令牌/直链）。
                     if (LooksLikeHtml(text))
                     {
                         throw new QuarkApiException(
                             "UC 网盘登录态无效或已过期（服务端返回了登录页而非数据）。" +
-                            "请重新登录 drive.uc.cn 后更新 Cookie（需包含 __puus）。");
+                            "请重新登录 drive.uc.cn 后更新 Cookie（需包含 __puus）。",
+                            null, null, (int)resp.StatusCode);
                     }
-                    throw new QuarkApiException("UC 接口返回了无法解析的内容：" + Truncate(text, 200));
+                    throw new QuarkApiException(
+                        "UC 接口返回了无法解析的内容（HTTP " + (int)resp.StatusCode
+                        + "，响应体共 " + (text ?? "").Length + " 字符）",
+                        null, null, (int)resp.StatusCode);
                 }
                 return obj;
             }
@@ -764,9 +941,26 @@ namespace GeZi.Providers.Uc
 
             string text = raw.Body ?? "";
             if (raw.StatusCode < 200 || raw.StatusCode >= 300)
+            {
+                // 与 HttpClient 通道同一口径：能解析出 code/message 就带上，
+                // 非 JSON（412/403 网页等）只报状态码与响应体形状，不贴原文。
+                var errObj = PanJson.Deserialize(text);
+                string errMsg = PanJson.AsString(PanJson.Get(errObj, "message"))
+                    ?? PanJson.AsString(PanJson.Get(errObj, "msg"));
+                int errCode = PanJson.AsInt(PanJson.Get(errObj, "code"));
+                if (errCode == 0)
+                    errCode = PanJson.AsInt(PanJson.Get(errObj, "status"));
+                if (!string.IsNullOrEmpty(errMsg))
+                    throw new QuarkApiException(
+                        "UC 接口返回 HTTP " + raw.StatusCode + "（code=" + errCode + "）：" + errMsg,
+                        errCode == 0 ? null : (object)errCode, null, raw.StatusCode);
                 throw new QuarkApiException(
-                    "UC 接口返回 HTTP " + raw.StatusCode + "：" + Truncate(text, 200),
+                    AuthHint(raw.StatusCode)
+                        ?? ("UC 接口返回 HTTP " + raw.StatusCode + "（"
+                            + (LooksLikeHtml(text) ? "响应体疑似网页而非数据" : "响应体不是 JSON")
+                            + "，共 " + text.Length + " 字符）"),
                     null, null, raw.StatusCode);
+            }
 
             var obj = PanJson.Deserialize(text);
             if (obj == null)
@@ -774,8 +968,12 @@ namespace GeZi.Providers.Uc
                 if (LooksLikeHtml(text))
                     throw new QuarkApiException(
                         "UC 网盘登录态无效或已过期（服务端返回了登录页而非数据）。" +
-                        "请重新登录 drive.uc.cn 后更新 Cookie（需包含 __puus）。");
-                throw new QuarkApiException("UC 接口返回了无法解析的内容：" + Truncate(text, 200));
+                        "请重新登录 drive.uc.cn 后更新 Cookie（需包含 __puus）。",
+                        null, null, raw.StatusCode);
+                throw new QuarkApiException(
+                    "UC 接口返回了无法解析的内容（HTTP " + raw.StatusCode
+                    + "，响应体共 " + text.Length + " 字符）",
+                    null, null, raw.StatusCode);
             }
             return obj;
         }
@@ -935,13 +1133,6 @@ namespace GeZi.Providers.Uc
             return sum;
         }
 
-        private static string Truncate(string s, int max)
-        {
-            if (string.IsNullOrEmpty(s))
-                return "";
-            return s.Length <= max ? s : s.Substring(0, max) + "…";
-        }
-
         /// <summary>判断响应是不是 HTML（UC 登录态失效时会返回登录页）。</summary>
         private static bool LooksLikeHtml(string s)
         {
@@ -958,6 +1149,24 @@ namespace GeZi.Providers.Uc
         /// UC 的错误体带一大坨 <c>metadata</c>（埋点信息），原样抛给用户毫无意义；
         /// 这里只取 <c>code</c> + <c>message</c>，并对常见码给出可操作提示。
         /// </summary>
+        /// <summary>鉴权类状态码的中文提示（与夸克 AuthHint 同口径）。</summary>
+        private static string AuthHint(int code)
+        {
+            switch (code)
+            {
+                case 401:
+                    return "登录态已失效(401)，请重新登录";
+                case 403:
+                    return "访问被拒绝(403)，可能是登录态失效或该操作需要更高权限";
+                case 412:
+                    return "请求被拦截(412)，请稍后重试；若持续出现请重新登录";
+                case 429:
+                    return "请求过于频繁(429)，已自动退避，请稍后再试";
+                default:
+                    return null;
+            }
+        }
+
         private static string BuildApiError(string who, HttpResponseMessage resp, string text)
         {
             int status = (int)resp.StatusCode;
@@ -969,6 +1178,10 @@ namespace GeZi.Providers.Uc
 
             if (LooksLikeHtml(text))
             {
+                // 412/429 的网页是风控/限流，不是登录页 —— 不能一律说登录失效。
+                string hint = AuthHint(status);
+                if (status == 412 || status == 429)
+                    return who + " " + hint;
                 return string.Format(
                     "{0} 网盘登录态无效或已过期（服务端返回了网页而非数据）。" +
                     "请重新登录后更新 Cookie（需包含 __puus）。", who);
@@ -990,7 +1203,9 @@ namespace GeZi.Providers.Uc
                     string.IsNullOrEmpty(hint) ? "" : "（" + hint + "）");
             }
 
-            return string.Format("{0} 接口返回 HTTP {1}：{2}", who, status, Truncate(text, 200));
+            // 响应体原文不进文案（可能含令牌/直链），只报状态码与长度。
+            return string.Format("{0} 接口返回 HTTP {1}（响应体共 {2} 字符）",
+                who, status, (text ?? "").Length);
         }
 
         /// <summary>

@@ -168,13 +168,74 @@ namespace GeZi.Providers.Quark
                 tokens.Add(f.Token ?? "");
             }
 
-            var links = await _client.GetShareDownloadAsync(fids, tokens, shareRef.ShareId, stoken, cancel)
-                .ConfigureAwait(false);
+            // ① 批量取链：新 stoken + 解析时的旧 share_fid_token。
+            //    两者会话不匹配时服务端会整批拒绝（code 非 0 / 非 JSON 412），
+            //    所以批量失败**不能**直接抛给用户 —— 下面逐文件重解析回退。
+            List<DownloadLink> batchLinks = null;
+            QuarkApiException batchEx = null;
+            try
+            {
+                batchLinks = await _client.GetShareDownloadAsync(
+                    fids, tokens, shareRef.ShareId, stoken, cancel).ConfigureAwait(false);
+            }
+            catch (PasscodeRequiredException)
+            {
+                throw;   // 提取码问题是正常业务分支，重解析也救不回来
+            }
+            catch (QuarkApiException ex)
+            {
+                batchEx = ex;
+                QuarkClient.DiagLog("夸克分享批量取链失败，转逐文件重解析 " + ex.Describe());
+            }
 
-            var result = new List<DownloadLink>();
-            if (links != null)
-                result.AddRange(links);
-            return result;
+            var plan = ShareLinkFallback.Plan(files, batchLinks);
+            if (plan.missing.Count == 0)
+                return ShareLinkFallback.InFileOrder(files, plan.byIndex);
+
+            // ② 逐文件回退：与上游桌面版单文件路径同一编排
+            //    （先试现有凭据 → 失败重解析换新 stoken + 新 token → 再试）。
+            string lastError = batchEx != null
+                ? "批量取链失败: " + batchEx.Describe()
+                : "批量取链无可用直链";
+            foreach (int i in plan.missing)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var file = files[i];
+                var res = await _client.ResolveShareLinkAsync(
+                    file.Fid, file.Token ?? "", shareRef.ShareId, stoken,
+                    shareRef.Passcode ?? "",
+                    string.IsNullOrEmpty(shareRef.StartFid) ? "0" : shareRef.StartFid,
+                    ShareLinkFallback.ShareRelDirOf(file),
+                    null,
+                    msg => QuarkClient.DiagLog("夸克分享取链 " + msg),
+                    cancel).ConfigureAwait(false);
+                if (res != null && !string.IsNullOrEmpty(res.Url))
+                {
+                    plan.byIndex[i] = ShareLinkFallback.Assemble(file, res.Url);
+                }
+                else if (res != null && !string.IsNullOrEmpty(res.LastError))
+                {
+                    lastError = res.LastError;
+                    QuarkClient.DiagLog("夸克分享逐文件取链失败 file=" + (file.Name ?? "")
+                        + " " + res.LastError);
+                }
+            }
+
+            var result = ShareLinkFallback.InFileOrder(files, plan.byIndex);
+            if (result.Count > 0)
+            {
+                if (result.Count < files.Count)
+                    QuarkClient.DiagLog("夸克分享取链部分成功 " + result.Count + "/" + files.Count
+                        + "，最后失败原因: " + lastError);
+                return result;
+            }
+
+            // 全部失败才抛错，且带具体原因（最后一次接口 code/message/HTTP 或重解析断点）
+            throw new QuarkApiException(
+                "获取分享直链失败（批量与逐文件重解析均失败）: " + lastError,
+                batchEx != null ? batchEx.Code : null,
+                batchEx != null ? batchEx.Status : null,
+                batchEx != null ? batchEx.HttpStatus : null);
         }
 
         public async Task<IReadOnlyList<DownloadLink>> GetOwnDownloadLinksAsync(

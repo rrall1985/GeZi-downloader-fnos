@@ -65,6 +65,7 @@ namespace GeZi.SelfTest
         internal sealed class MockResponse
         {
             public string Body = "";
+            public int StatusCode = 200;
             public List<KeyValuePair<string, string>> Headers =
                 new List<KeyValuePair<string, string>>();
 
@@ -78,6 +79,13 @@ namespace GeZi.SelfTest
             public MockResponse WithHeader(string name, string value)
             {
                 Headers.Add(new KeyValuePair<string, string>(name, value));
+                return this;
+            }
+
+            /// <summary>非 200 响应（412 风控网页、401 登录页等取链失败形态）。</summary>
+            public MockResponse WithStatus(int statusCode)
+            {
+                StatusCode = statusCode;
                 return this;
             }
         }
@@ -225,7 +233,8 @@ namespace GeZi.SelfTest
         {
             byte[] payload = Encoding.UTF8.GetBytes(resp.Body ?? "");
             var sb = new StringBuilder();
-            sb.Append("HTTP/1.1 200 OK\r\n");
+            sb.Append("HTTP/1.1 ").Append(resp.StatusCode).Append(' ')
+              .Append(ReasonPhrase(resp.StatusCode)).Append("\r\n");
             sb.Append("Content-Type: application/json; charset=utf-8\r\n");
             sb.Append("Content-Length: ").Append(payload.Length).Append("\r\n");
             foreach (var h in resp.Headers)
@@ -238,6 +247,20 @@ namespace GeZi.SelfTest
             if (payload.Length > 0)
                 stream.Write(payload, 0, payload.Length);
             stream.Flush();
+        }
+
+        private static string ReasonPhrase(int statusCode)
+        {
+            switch (statusCode)
+            {
+                case 200: return "OK";
+                case 401: return "Unauthorized";
+                case 403: return "Forbidden";
+                case 404: return "Not Found";
+                case 412: return "Precondition Failed";
+                case 429: return "Too Many Requests";
+                default: return "Status";
+            }
         }
 
         public void Dispose()

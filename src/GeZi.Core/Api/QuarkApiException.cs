@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
+using GeZi.Core.Support;
 
 namespace GeZi.Core.Api
 {
@@ -32,6 +33,21 @@ namespace GeZi.Core.Api
             Code = code;
             Status = status;
             HttpStatus = httpStatus;
+        }
+
+        /// <summary>
+        /// 一行式诊断描述：业务 code / status / HTTP 状态码 + 脱敏后的 message。
+        /// 取链失败的日志与最终错误文案统一用它 —— 只报「接口返回异常」时，
+        /// 既分不清是 412 风控、code 业务拒绝还是登录失效，也没法指导用户下一步。
+        /// message 过 <see cref="LogRedactor"/>，直链签名 / Cookie / token 不会原样进日志。
+        /// </summary>
+        public string Describe()
+        {
+            string msg = LogRedactor.Redact(Message ?? "");
+            return "code=" + (Code ?? "-")
+                + " status=" + (Status ?? "-")
+                + " http=" + (HttpStatus.HasValue ? HttpStatus.Value.ToString() : "-")
+                + " message=" + msg;
         }
     }
 

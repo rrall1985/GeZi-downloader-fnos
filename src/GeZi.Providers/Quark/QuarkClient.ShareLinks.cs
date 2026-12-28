@@ -19,6 +19,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using GeZi.Core.Api;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 
@@ -38,6 +39,13 @@ namespace GeZi.Providers.Quark
 
         /// <summary>是否发生过「凭证过期 → 自动重解析」。第二次取链成败看 <see cref="Url"/>。</summary>
         public bool ReResolved { get; set; }
+
+        /// <summary>
+        /// 失败时的具体原因（接口 code/message/HTTP 状态，或重解析在哪一步断的）。
+        /// <see cref="Url"/> 为空时调用方用它组装最终报错，不要只报「接口返回异常」。
+        /// 已脱敏：不含直链 / Cookie / token 原文。
+        /// </summary>
+        public string LastError { get; set; }
     }
 
     /// <summary>
@@ -80,21 +88,25 @@ namespace GeZi.Providers.Quark
                 return result;
 
             // ① 先用现有凭据试一次 —— 绝大多数情况这一步就成，不值得惊动重解析
-            string url = await TryShareDownloadAsync(fid, token, pwdId, stoken, note).ConfigureAwait(false);
-            if (url != null)
+            var first = await TryShareDownloadAsync(fid, token, pwdId, stoken, note).ConfigureAwait(false);
+            if (first.url != null)
             {
-                result.Url = url;
+                result.Url = first.url;
                 return result;
             }
+            result.LastError = first.error;
 
             ct.ThrowIfCancellationRequested();
 
             // ② 自动重解析：换新 stoken + 新 share_fid_token
-            var fresh = await TryReResolveShareTokenAsync(
+            var reResolved = await TryReResolveShareTokenAsync(
                 pwdId, passcode, startFid, shareRelDir, fid, ct, note).ConfigureAwait(false);
+            var fresh = reResolved.fresh;
             if (fresh == null)
             {
-                // 「彻底失败」那句由调用方打（它还要决定提示方式），这里只返回没取到
+                // 「彻底失败」那句由调用方打（它还要决定提示方式），这里只返回没取到；
+                // 但具体断在哪一步要带回去，否则最终报错只剩一句「接口返回异常」。
+                result.LastError = JoinErrors(first.error, reResolved.error);
                 return result;
             }
 
@@ -105,13 +117,24 @@ namespace GeZi.Providers.Quark
                 onReResolved(fresh.Item1, fresh.Item2);
 
             // ③ 用新凭据再取一次
-            result.Url = await TryShareDownloadAsync(fid, fresh.Item2, pwdId, fresh.Item1, note)
+            var second = await TryShareDownloadAsync(fid, fresh.Item2, pwdId, fresh.Item1, note)
                 .ConfigureAwait(false);
+            result.Url = second.url;
+            result.LastError = second.url != null
+                ? null
+                : JoinErrors("重解析换新凭证后取链仍失败", second.error);
             return result;
         }
 
-        /// <summary>取分享直链；吞掉一切接口异常，失败只返回 null（提示文案由上层决定）。</summary>
-        private async Task<string> TryShareDownloadAsync(
+        private static string JoinErrors(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a)) return b;
+            if (string.IsNullOrEmpty(b)) return a;
+            return a + "；" + b;
+        }
+
+        /// <summary>取分享直链；吞掉一切接口异常，失败返回 (null, 具体原因)（提示文案由上层决定）。</summary>
+        private async Task<(string url, string error)> TryShareDownloadAsync(
             string fid, string token, string pwdId, string stoken, Action<string> note)
         {
             try
@@ -120,14 +143,18 @@ namespace GeZi.Providers.Quark
                     new List<string> { fid },
                     new List<string> { token ?? "" },
                     pwdId, stoken).ConfigureAwait(false);
-                return links == null
+                string url = links == null
                     ? null
-                    : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl)).DownloadUrl;
+                    : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl))?.DownloadUrl;
+                return url != null
+                    ? (url, (string)null)
+                    : ((string)null, "接口返回成功但无可用直链（data 为空或 download_url 为空）");
             }
             catch (Exception ex)
             {
                 if (note != null) note("获取分享直链失败: " + ex.Message);
-                return null;
+                var apiEx = ex as QuarkApiException;
+                return ((string)null, apiEx != null ? apiEx.Describe() : ex.Message);
             }
         }
 
@@ -136,8 +163,11 @@ namespace GeZi.Providers.Quark
         /// 在最终目录里**按 fid** 找到目标文件的**新** share_fid_token。
         /// 按 fid 匹配而不是按名字：fid 在分享内不变，比文件名可靠。
         /// </summary>
-        /// <returns>null = 失败；否则 Item1 = 新 stoken，Item2 = 新 share_fid_token。</returns>
-        private async Task<Tuple<string, string>> TryReResolveShareTokenAsync(
+        /// <returns>
+        /// fresh 为 null = 失败（error 说明断在哪一步）；
+        /// 否则 fresh.Item1 = 新 stoken，fresh.Item2 = 新 share_fid_token。
+        /// </returns>
+        private async Task<(Tuple<string, string> fresh, string error)> TryReResolveShareTokenAsync(
             string pwdId, string passcode, string startFid, string shareRelDir,
             string fid, CancellationToken ct, Action<string> note)
         {
@@ -146,7 +176,8 @@ namespace GeZi.Providers.Quark
                 // ① 重新申请分享凭证（分享取消/改密码都会在这一步失败）
                 string stoken = await GetStokenAsync(pwdId, passcode ?? "").ConfigureAwait(false);
                 if (string.IsNullOrEmpty(stoken))
-                    return null;
+                    return ((Tuple<string, string>)null,
+                        "重解析失败：未取到新 stoken（分享可能已取消或提取码错误）");
 
                 // ② 从进入目录开始，沿完整相对路径逐级下钻。
                 //    名字匹配做两手准备：_pathList 里存的是目录原名，而 RelDir 系列
@@ -160,7 +191,9 @@ namespace GeZi.Providers.Quark
                              && (e.Name == seg || PathUtil.SanitizeFileName(e.Name) == seg),
                         ct).ConfigureAwait(false);
                     if (dir == null)
-                        return null;   // 目录被改名/移动/删除 → 按路径找不到了
+                        // 目录被改名/移动/删除 → 按路径找不到了
+                        return ((Tuple<string, string>)null,
+                            "重解析失败：在分享内找不到目录「" + seg + "」（可能已被改名、移动或删除）");
                     pdirFid = dir.Fid;
                 }
 
@@ -168,14 +201,17 @@ namespace GeZi.Providers.Quark
                 var file = await FindShareEntryAsync(pwdId, stoken, pdirFid,
                     e => !e.IsDir && e.Fid == fid, ct).ConfigureAwait(false);
                 if (file == null || string.IsNullOrEmpty(file.Token))
-                    return null;
+                    return ((Tuple<string, string>)null,
+                        "重解析失败：目录内按 fid 找不到目标文件，或新 share_fid_token 为空");
 
-                return Tuple.Create(stoken, file.Token);
+                return (Tuple.Create(stoken, file.Token), (string)null);
             }
             catch (Exception ex)
             {
                 if (note != null) note("自动重新解析分享失败: " + ex.Message);
-                return null;
+                var apiEx = ex as QuarkApiException;
+                return ((Tuple<string, string>)null,
+                    "自动重新解析分享失败: " + (apiEx != null ? apiEx.Describe() : ex.Message));
             }
         }
 

@@ -18,6 +18,8 @@ using GeZi.Providers;
 using GeZi.Providers.Shared;
 using GeZi.Providers.Qr;
 using GeZi.Providers.Aliyun;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
 using GeZi.Providers.Xunlei;
 using GeZi.Web;
 using Microsoft.AspNetCore.Builder;
@@ -69,6 +71,12 @@ var app = builder.Build();
 // 日志落盘：状态目录 logs/gezi-web.log（追加、2MB 轮转保留 3 份；失败不影响主流程）
 WebLog.Instance.EnableFileSink(
     app.Services.GetRequiredService<GeZiState>().StateDir);
+// 网盘客户端的诊断出口接到 WebLog（写入时再脱敏一层）：
+// 取链失败的 code/message/HTTP 状态、重试与节流都进 /api/logs 与诊断包，
+// 否则真机上只剩最终那句异常，无法定位是风控、业务拒绝还是登录失效。
+QuarkClient.Diag = msg => WebLog.Instance.Debug("pan", msg);
+QuarkSession.DiagSink = msg => WebLog.Instance.Debug("pan", msg);
+UcDriveClient.DiagSink = msg => WebLog.Instance.Debug("pan", "UC " + msg);
 WebLog.Instance.Info("startup", "GeZi Web 服务启动");
 
 // 全局异常兜底：没被端点自己 catch 的异常统一回中文 JSON，
@@ -183,7 +191,7 @@ provider.Mappings[".js"] = "application/javascript; charset=utf-8";
 app.UseDefaultFiles(new DefaultFilesOptions { DefaultFileNames = { "index.html" } });
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = provider });
 
-string Version = "0.0.9";
+string Version = "0.0.10";
 
 app.MapGet("/api/status", (HttpContext ctx, GeZiState state, DownloadManager mgr) => Results.Ok(new
 {

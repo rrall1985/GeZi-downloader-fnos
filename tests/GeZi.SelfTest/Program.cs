@@ -105,6 +105,13 @@ namespace GeZi.SelfTest
                 Run("pan_providers", TestPanProviders);
                 Run("pan_entry_mapper", TestPanEntryMapper);
                 Run("pan_contract_uc", TestUcContract);
+                Run("share_link_response_parse", TestShareLinkResponseParse);
+                Run("share_rel_dir_of", TestShareRelDirOf);
+                Run("quark_share_link_fallback", TestQuarkShareLinkFallback);
+                Run("quark_share_link_all_fail", TestQuarkShareLinkAllFail);
+                Run("quark_auth_retry_412", TestQuarkAuthRetry412);
+                Run("uc_share_link_fallback", TestUcShareLinkFallback);
+                Run("uc_share_link_412", TestUcShareLink412);
                 Run("pan_contract_aliyun", TestAliyunContract);
                 Run("pan_contract_xunlei", TestXunleiContract);
             Run("xunlei_captcha_retry", TestXunleiCaptchaRetry);
