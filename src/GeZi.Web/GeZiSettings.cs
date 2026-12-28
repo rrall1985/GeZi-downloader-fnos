@@ -58,6 +58,15 @@ public sealed class GeZiSettings
     /// <summary>历史任务保留条数上限（已完成/失败/取消，超出删最旧）。</summary>
     public int HistoryLimit { get; set; } = 200;
 
+    /// <summary>
+    /// 下载完成后做全量哈希校验（SHA256 优先，其次 MD5，取直链给出的
+    /// 期望值；接口没给哈希时只做大小+分片覆盖校验）。默认关：
+    /// 全量读一遍文件在大文件/机械盘上要几十秒到几分钟，关时只做
+    /// 大小校验 + .geziresume 清理确认（毫秒级）。0.0.11 新增，
+    /// 旧设置 JSON 无此字段时为 false，向后兼容。
+    /// </summary>
+    public bool VerifyHashOnComplete { get; set; }
+
     public int PanConcurrencyFor(string panKind) => panKind switch
     {
         "Uc" => UcConcurrency,
@@ -151,6 +160,7 @@ public sealed class GeZiSettings
         autoResume = AutoResume,
         completionNotify = CompletionNotify,
         historyLimit = HistoryLimit,
+        verifyHashOnComplete = VerifyHashOnComplete,
     };
 
     /// <summary>

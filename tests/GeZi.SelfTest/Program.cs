@@ -242,6 +242,15 @@ namespace GeZi.SelfTest
         Run("dl_proxy_generation", TestDlProxyGeneration);
         Run("jsonsafe_null_fields", TestJsonSafeNullFields);
         Run("dir_browser", TestDirBrowser);
+        Run("fair_conn_allocator", TestFairConnAllocator);
+        Run("speed_window", TestSpeedWindow);
+        Run("resume_margin_small_file", TestResumeMarginSmallFile);
+        Run("completion_audit", TestCompletionAudit);
+        Run("batch_ops_events", TestBatchOpsAndEvents);
+        Run("rebalance_connections", TestRebalanceConnections);
+        Run("settings_backup", TestSettingsBackup);
+        Run("verify_hash_setting", TestVerifyHashSetting);
+        Run("dl_engine_small_file_resume", TestDlEngineSmallFileResume);
             }
             catch (Exception ex)
             {

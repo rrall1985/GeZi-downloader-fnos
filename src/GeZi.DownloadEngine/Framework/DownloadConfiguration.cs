@@ -22,6 +22,8 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     private bool _checkDiskSizeBeforeDownload;
     private bool _parallelDownload;
     private int _parallelCount;
+    /// <summary>0.0.11：运行期在飞连接配额（多任务公平调度下发），0 = 不限。volatile：调度线程写、worker 线程读。</summary>
+    private volatile int _liveParallelCap;
     private int _timeout;
     private bool _rangeDownload;
     private long _rangeLow;
@@ -1201,6 +1203,24 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
             _parallelCount = value;
             OnPropertyChanged();
         }
+    }
+
+    /// <summary>
+    /// 运行期在飞连接配额（0.0.11 多任务公平调度）：0 = 不限（旧行为）。
+    /// <para>
+    /// 与 <see cref="ParallelCount"/> 的区别：ParallelCount 在下载开始时
+    /// 一次性决定 worker 池大小，运行中改它不起作用；本配额由宿主
+    /// （Web 层 FairConnAllocator）在任务启停时动态下发，worker 在
+    /// 取片前检查 —— 超额 worker 睡 200ms 再看，配额调高自动醒来领片，
+    /// 调低时已在跑的连接下完当前片后自然退出在飞集。
+    /// 不重连、不重排分片、续传零影响（与 _climbCap 同一机制）。
+    /// </para>
+    /// <para>⚠️ 配额必须 &gt;=1；写 0 等于解除限制，调度器保底 1 路。</para>
+    /// </summary>
+    public int LiveParallelCap
+    {
+        get => _liveParallelCap;
+        set => _liveParallelCap = value < 0 ? 0 : value;
     }
 
     /// <summary>

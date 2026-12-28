@@ -924,7 +924,10 @@ namespace GeZi.SelfTest
             // 手工构造旧格式 .geziresume：无 crc / validator / sourcekey /
             // diag / saved 行，只有 magic + total + chunk 三元组。
             var partial = new byte[data.Length];
-            Array.Copy(data, partial, 524288);
+            // 文件内容必须与续传记录一致：前两片全下完 + 第三片已下 131072。
+            // 0.0.11 前首个未完成片整片重下，夹具少写这段也测不出来；
+            // 现在只退安全余量补缺失段，记录说下了的字节文件里必须真有。
+            Array.Copy(data, partial, 524288 + 131072);
             File.WriteAllBytes(dest, partial);
             File.WriteAllText(dest + ".geziresume",
                 "GZRESUME 1\n"

@@ -1696,7 +1696,6 @@ public class DownloadService : AbstractDownloadService
 
     private void ApplyResume(DownloadPackage package, ResumeState state)
     {
-        const long Align = 4L * 1024;
 
         // 🚨 2026-12-03（P3-11）：安全余量不能只退 64 KB。
         //   `.geziresume` 记的是「已交给写队列」的字节，崩溃时全局写队列里最多还有一整批
@@ -1711,7 +1710,10 @@ public class DownloadService : AbstractDownloadService
             long len0 = rc0.End - rc0.Start + 1;
             if (rc0.Position > 0 && rc0.Position < len0) partialChunks++;
         }
-        long SafetyMargin = ResumeGuard.ResumeSafetyMargin(batchBytes, partialChunks);
+        // 0.0.11：首个未完成片整片归零只对**顺序落盘**成立（可信前缀语义，
+        // 见下方注释）。共写模式按偏移随机写，没有前缀要求 —— 原来无条件
+        // 归零让单片小文件（首片即唯一片）每次续传都整份重下。
+        bool prefixStorage = Options.StorageMode == StorageMode.Sequential;
 
         var chunks = new Chunk[state.Chunks.Length];
         bool firstIncomplete = true;
@@ -1730,9 +1732,9 @@ public class DownloadService : AbstractDownloadService
             {
                 position = length;
             }
-            else if (firstIncomplete)
+            else if (firstIncomplete && prefixStorage)
             {
-                // ⚠️ 第一个未完成片必须整片重下（Position 归 0），不能只退 64 KB。
+                // ⚠️ 顺序落盘：第一个未完成片必须整片重下（Position 归 0），不能只退余量。
                 // 落盘层拿到的「可信前缀」是这一片的 Start（见 SafeResumeOffset），
                 // 它会等一个恰好落在 Start 上的数据块才开始刷盘。若这里留了非零 Position，
                 // Start..Start+Position 这段永远没人写，_flushed 就再也推不动 ——
@@ -1742,13 +1744,13 @@ public class DownloadService : AbstractDownloadService
             }
             else if (position > 0)
             {
-                position -= SafetyMargin;
-                if (position < 0)
-                {
-                    position = 0;
-                }
-
-                position -= position % Align;
+                // 余量按本片进度封顶（小文件不再被 16MB 整批余量全退重下，
+                // 只补尾部缺失段；判据见 ResumeGuard.MarginForChunk）。
+                long margin = ResumeGuard.MarginForChunk(
+                    batchBytes, partialChunks, position);
+                position = ResumeGuard.ResumedPosition(position, length, margin);
+                if (firstIncomplete)
+                    firstIncomplete = false;
             }
 
             Chunk chunk = StaticChunkPlanner.NewChunk(i.ToString("D4"), rc.Start, rc.End, Options);
@@ -2888,6 +2890,12 @@ public class DownloadService : AbstractDownloadService
                     //     不会把「切大片救收尾」这条路锁死。
                     //   · 不重连、不重排分片、不动续传 —— 已在跑的连接完全不受影响。
                     int capNow = _climbCap;
+                    // 0.0.11：多任务公平配额（宿主动态下发，0 = 不限）。
+                    // 与 _climbCap 取小：两个上限各自独立，任一收紧都生效；
+                    // 配额调高后睡着的 worker 在 200ms 内醒来领片。
+                    int liveCap = Options.LiveParallelCap;
+                    if (liveCap > 0 && (capNow <= 0 || liveCap < capNow))
+                        capNow = liveCap;
                     if (capNow > 0 && workerIndex >= capNow)
                     {
                         try { await Task.Delay(200, cancel).ConfigureAwait(false); }

@@ -364,6 +364,252 @@ public sealed class GeZiState
         }
     }
 
+    // ── 备份导出/导入（0.0.11，加密信封见 SettingsBackup） ─────────────
+
+    /// <summary>
+    /// 导出载荷 JSON（明文只存在于内存，随即被 SettingsBackup 加密；
+    /// 账号凭据/代理密码/提取码在此解密为明文进载荷，导出文件里
+    /// 只有密文）。调用方绝不能把返回值落盘或记日志。
+    /// </summary>
+    public string BuildBackupPayload(string appVersion)
+    {
+        lock (_lock)
+        {
+            _state.Settings ??= new GeZiSettings();
+            var settings = _state.Settings.Clone();
+            settings.ProxyPassword =
+                SecretProtector.UnprotectField(settings.ProxyPassword ?? "");
+
+            var accounts = new List<object>();
+            foreach (var a in _state.Accounts)
+            {
+                var c = a.ToCredential();
+                accounts.Add(new
+                {
+                    id = a.Id,
+                    kind = a.Kind.ToString(),
+                    label = a.Label,
+                    credential = new
+                    {
+                        quarkCookie = c.QuarkCookie ?? "",
+                        ucCookie = c.UcCookie ?? "",
+                        refreshToken = c.RefreshToken ?? "",
+                        accessToken = c.AccessToken ?? "",
+                        aliyunDeviceId = c.AliyunDeviceId ?? "",
+                        aliyunDevicePrivateKey = c.AliyunDevicePrivateKey ?? "",
+                        panToken = c.PanToken ?? "",
+                        xunleiRefreshToken = c.XunleiRefreshToken ?? "",
+                        captchaToken = c.CaptchaToken ?? "",
+                        deviceId = c.DeviceId ?? "",
+                    },
+                });
+            }
+
+            var jobs = new List<PersistedJob>();
+            foreach (var j in _state.Jobs ?? new List<PersistedJob>())
+            {
+                var clone = j.Clone();
+                clone.SharePasscode = j.PlainPasscode();
+                clone.FileToken = j.PlainFileToken();
+                jobs.Add(clone);
+            }
+
+            return JsonSerializer.Serialize(new
+            {
+                version = SettingsBackup.CurrentVersion,
+                exportedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                appVersion = appVersion ?? "",
+                settings,
+                accounts,
+                jobs,
+            });
+        }
+    }
+
+    /// <summary>备份导入结果计数（给前端展示，不含任何凭据）。</summary>
+    public sealed class BackupImportResult
+    {
+        public int AccountsAdded;
+        public int AccountsOverwritten;
+        public int AccountsSkipped;
+        public int JobsAdded;
+        public int JobsSkipped;
+        public bool SettingsApplied;
+        public string Warning = "";
+    }
+
+    /// <summary>
+    /// 导入已解密的载荷 JSON。
+    /// mergeStrategy: "overwrite" 已有账号（同 id）覆盖凭据与标签 /
+    /// "skip" 已有账号跳过保留本机值；新账号两种策略都新增。
+    /// 任务同 id 一律跳过（不打扰本机已有/在跑任务）。
+    /// applySettings=false 时不动本机设置。设置里的保存目录在本机
+    /// 不可用（授权根不同）时保留本机保存目录、其余设置照常导入，
+    /// 并在 Warning 里说明。
+    /// </summary>
+    public BackupImportResult ImportBackupPayload(
+        string payloadJson, string mergeStrategy, bool applySettings)
+    {
+        bool overwrite = !string.Equals(
+            (mergeStrategy ?? "").Trim(), "skip", StringComparison.OrdinalIgnoreCase);
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(payloadJson); }
+        catch { throw new ArgumentException("备份载荷已损坏"); }
+        using (doc)
+        {
+            var root = doc.RootElement;
+            int version = root.TryGetProperty("version", out var vEl)
+                && vEl.ValueKind == JsonValueKind.Number
+                && vEl.TryGetInt32(out int v) ? v : 0;
+            if (version < 1 || version > SettingsBackup.CurrentVersion)
+                throw new ArgumentException(
+                    $"备份载荷版本 v{version} 不受支持，请升级应用后重试");
+
+            var result = new BackupImportResult();
+
+            // 设置先行：校验失败时账号/任务还没动，可整体报错；
+            // 仅保存目录不可用时降级保留本机目录（见下）。
+            GeZiSettings importedSettings = null;
+            string importedProxyPassword = null;
+            if (applySettings
+                && root.TryGetProperty("settings", out var settingsEl)
+                && settingsEl.ValueKind == JsonValueKind.Object)
+            {
+                importedSettings = JsonSerializer.Deserialize<GeZiSettings>(
+                    settingsEl.GetRawText()) ?? new GeZiSettings();
+                importedProxyPassword = importedSettings.ProxyPassword ?? "";
+                importedSettings.ProxyPassword = "";
+            }
+
+            lock (_lock)
+            {
+                if (importedSettings != null)
+                {
+                    try
+                    {
+                        UpdateSettings(importedSettings, importedProxyPassword);
+                        result.SettingsApplied = true;
+                    }
+                    catch (ArgumentException)
+                    {
+                        // 多半是保存目录的授权根在本机不存在：保留本机
+                        // 保存目录重试一次，其余设置仍导入。
+                        var retry = importedSettings.Clone();
+                        retry.DownloadSubdir =
+                            (_state.Settings ?? new GeZiSettings()).DownloadSubdir;
+                        UpdateSettings(retry, importedProxyPassword);
+                        result.SettingsApplied = true;
+                        result.Warning =
+                            "备份中的保存目录在本机不可用，已保留本机保存目录，其余设置已导入";
+                    }
+                }
+
+                if (root.TryGetProperty("accounts", out var accountsEl)
+                    && accountsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var aEl in accountsEl.EnumerateArray())
+                    {
+                        string id = BackupStr(aEl, "id");
+                        if (!Enum.TryParse<PanKind>(BackupStr(aEl, "kind"), true, out var kind))
+                        {
+                            result.AccountsSkipped++;
+                            continue;
+                        }
+                        var cred = new PanCredential();
+                        if (aEl.TryGetProperty("credential", out var cEl)
+                            && cEl.ValueKind == JsonValueKind.Object)
+                        {
+                            cred.QuarkCookie = BackupStr(cEl, "quarkCookie");
+                            cred.UcCookie = BackupStr(cEl, "ucCookie");
+                            cred.RefreshToken = BackupStr(cEl, "refreshToken");
+                            cred.AccessToken = BackupStr(cEl, "accessToken");
+                            cred.AliyunDeviceId = BackupStr(cEl, "aliyunDeviceId");
+                            cred.AliyunDevicePrivateKey = BackupStr(cEl, "aliyunDevicePrivateKey");
+                            cred.PanToken = BackupStr(cEl, "panToken");
+                            cred.XunleiRefreshToken = BackupStr(cEl, "xunleiRefreshToken");
+                            cred.CaptchaToken = BackupStr(cEl, "captchaToken");
+                            cred.DeviceId = BackupStr(cEl, "deviceId");
+                        }
+                        if (!cred.HasAny)
+                        {
+                            result.AccountsSkipped++;
+                            continue;
+                        }
+                        AccountRecord existing = null;
+                        if (!string.IsNullOrEmpty(id))
+                            foreach (var a in _state.Accounts)
+                                if (a.Id == id) { existing = a; break; }
+                        if (existing != null && !overwrite)
+                        {
+                            result.AccountsSkipped++;
+                            continue;
+                        }
+                        if (existing == null)
+                        {
+                            existing = new AccountRecord
+                            {
+                                Id = string.IsNullOrEmpty(id)
+                                    ? Guid.NewGuid().ToString("N") : id,
+                            };
+                            _state.Accounts.Add(existing);
+                            result.AccountsAdded++;
+                        }
+                        else
+                        {
+                            result.AccountsOverwritten++;
+                        }
+                        existing.Kind = kind;
+                        string label = BackupStr(aEl, "label");
+                        existing.Label = string.IsNullOrWhiteSpace(label)
+                            ? PanUrlParser.DisplayNameOf(kind) : label.Trim();
+                        existing.FromCredential(cred);
+                    }
+                }
+
+                _state.Jobs ??= new List<PersistedJob>();
+                if (root.TryGetProperty("jobs", out var jobsEl)
+                    && jobsEl.ValueKind == JsonValueKind.Array)
+                {
+                    var existingIds = new HashSet<string>();
+                    foreach (var j in _state.Jobs) existingIds.Add(j.Id);
+                    foreach (var jEl in jobsEl.EnumerateArray())
+                    {
+                        PersistedJob pj;
+                        try
+                        {
+                            pj = JsonSerializer.Deserialize<PersistedJob>(
+                                jEl.GetRawText());
+                        }
+                        catch { pj = null; }
+                        if (pj == null || string.IsNullOrEmpty(pj.Id)
+                            || existingIds.Contains(pj.Id))
+                        {
+                            result.JobsSkipped++;
+                            continue;
+                        }
+                        // 载荷里是明文提取码/token，落盘前重新加密
+                        pj.SetPasscode(pj.SharePasscode ?? "");
+                        pj.SetFileToken(pj.FileToken ?? "");
+                        pj.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        _state.Jobs.Add(pj);
+                        existingIds.Add(pj.Id);
+                        result.JobsAdded++;
+                    }
+                }
+
+                TrimHistoryLocked();
+                Save();
+            }
+            return result;
+        }
+    }
+
+    private static string BackupStr(JsonElement root, string name)
+        => root.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty(name, out var el)
+            && el.ValueKind == JsonValueKind.String
+            ? el.GetString() ?? "" : "";
+
     /// <summary>历史上限：只裁终态任务（最旧先删），未完成任务永不裁。</summary>
     private void TrimHistoryLocked()
     {

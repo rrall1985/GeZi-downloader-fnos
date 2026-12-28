@@ -91,14 +91,34 @@ function fmtSize(n) {
 }
 function fmtSpeed(n) { return n > 0 ? fmtSize(n) + '/s' : '—'; }
 
-/* 灵动岛提示（解析 / 入队 / 登录结果在窗口顶部岛状反馈） */
+/* 灵动岛提示（解析 / 入队 / 登录结果在窗口顶部岛状反馈）
+   队列逐条展示不互相覆盖；点击立即关闭看下一条；长文案停留更久 */
+const islandQueue = [];
+let islandShowing = false;
 function island(msg, type = 'info') {
-  const el = $('island');
-  el.textContent = msg;
-  el.className = 'island show ' + type;
-  clearTimeout(island._t);
-  island._t = setTimeout(() => el.classList.remove('show'), 3800);
+  islandQueue.push({ msg: String(msg ?? ''), type });
+  if (islandQueue.length > 6) islandQueue.splice(0, islandQueue.length - 6);
+  if (!islandShowing) showNextIsland();
 }
+function showNextIsland() {
+  const el = $('island');
+  const item = islandQueue.shift();
+  if (!item) { islandShowing = false; el.classList.remove('show'); return; }
+  islandShowing = true;
+  el.textContent = item.msg;
+  el.className = 'island show ' + item.type;
+  clearTimeout(island._t);
+  const hold = Math.min(8000, Math.max(3200, item.msg.length * 110));
+  island._t = setTimeout(() => {
+    el.classList.remove('show');
+    setTimeout(showNextIsland, 180);
+  }, hold);
+}
+$('island').addEventListener('click', () => {
+  clearTimeout(island._t);
+  $('island').classList.remove('show');
+  setTimeout(showNextIsland, 120);
+});
 const toast = island; // 兼容命名
 
 /* ── API ── */
@@ -110,7 +130,11 @@ async function api(path, opts = {}) {
   const text = await res.text();
   let data;
   try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
-  if (!res.ok) throw new Error(data.error || data.message || `请求失败 (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(data.error || data.message || `请求失败 (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 function post(path, body) {
@@ -128,6 +152,7 @@ if (DEMO) {
     { id: 't2', name: '演唱会现场.flac', status: 'completed', size: 891289600, downloaded: 891289600, speed: 0, percent: 100, fullPath: '/vol1/downloads/演唱会现场.flac', dirPath: '/vol1/downloads', fileExists: true, previewable: false },
     { id: 't4', name: '纪录片.mp4', status: 'completed', size: 1073741824, downloaded: 1073741824, speed: 0, percent: 100, fullPath: '/vol1/downloads/纪录片.mp4', dirPath: '/vol1/downloads', fileExists: true, previewable: true },
     { id: 't3', name: '设计素材包.zip', status: 'paused', size: 2147483648, downloaded: 644245094, speed: 0, percent: 30, phase: '已暂停 · 可继续' },
+    { id: 't5', name: '失效分享-老电影.mkv', status: 'error', size: 3221225472, downloaded: 536870912, speed: 0, percent: 16.7, error: '直链过期，重新解析失败（演示）', fullPath: '/vol1/downloads/失效分享-老电影.mkv', dirPath: '/vol1/downloads', fileExists: false, previewable: false },
   ];
   const mockFiles = (prefix) => [
     { name: '4K纪录片合集.part01.rar', size: 5368709120 },
@@ -319,11 +344,11 @@ if (DEMO) {
     ucConcurrency: 256, aliyunConcurrency: 64, xunleiConcurrency: 16,
     proxyMode: 'none', proxyHost: '', proxyPort: 0, proxyUsername: '',
     hasProxyPassword: false, autoResume: false,
-    completionNotify: 'island', historyLimit: 200 };
+    completionNotify: 'island', historyLimit: 200, verifyHashOnComplete: true };
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '0.0.10', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
+      version: '0.0.11', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
       viaGateway: true, webPasswordConfigured: false, standaloneNoPasswordWarning: false,
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
@@ -334,9 +359,9 @@ if (DEMO) {
       ],
     };
     if (path === 'update/check') return {
-      ok: true, currentVersion: '0.0.10', latestVersion: '0.0.10', hasUpdate: false,
+      ok: true, currentVersion: '0.0.11', latestVersion: '0.0.11', hasUpdate: false,
       releaseUrl: 'https://github.com/rrall1985/GeZi-downloader-fnos/releases',
-      message: '已是最新版本 v0.0.10（演示模式）',
+      message: '已是最新版本 v0.0.11（演示模式）',
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
@@ -460,13 +485,65 @@ if (DEMO) {
     }
     if (path === 'login/xunlei/sms/verify' || path === 'login/xunlei/password')
       return { ok: true, loggedIn: true, message: '演示模式：迅雷登录成功' };
+    const mockTaskAct = (t, act) => {
+      if (!t) return false;
+      if (act === 'pause' && ['downloading', 'queued'].includes(t.status)) {
+        t.status = 'paused'; t.speed = 0; t.phase = '已暂停 · 可继续';
+      } else if ((act === 'resume' || act === 'retry')
+          && ['paused', 'pending', 'error', 'cancelled'].includes(t.status)) {
+        t.status = 'downloading'; t.speed = 8388608; t.error = '';
+        t.phase = '演示：已继续下载';
+      } else if (act === 'cancel'
+          && ['downloading', 'queued', 'paused', 'pending'].includes(t.status)) {
+        t.status = 'cancelled'; t.speed = 0; t.phase = '已取消（演示）';
+      } else if (act === 'delete') {
+        mockTasks.splice(mockTasks.indexOf(t), 1);
+      } else return false;
+      return true;
+    };
+    if (path === 'tasks/batch') {
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      let ok = 0;
+      ids.forEach(id => { if (mockTaskAct(mockTasks.find(t => t.id === id), body.action)) ok++; });
+      return { ok: true, action: body.action, total: ids.length, succeeded: ok, failed: ids.length - ok };
+    }
+    if (path === 'tasks/retry-failed') {
+      const failed = mockTasks.filter(t => t.status === 'error');
+      failed.forEach(t => mockTaskAct(t, 'retry'));
+      return { ok: true, total: failed.length, succeeded: failed.length, failed: 0 };
+    }
+    if (path === 'settings/import') {
+      if (!body.password) throw new Error('请输入备份口令');
+      if (!body.content) throw new Error('备份文件为空');
+      return { ok: true, mode: body.mergeStrategy || 'skip',
+        message: '演示模式：备份已导入（' + (body.mergeStrategy === 'overwrite' ? '覆盖' : '跳过') + '已有）',
+        accounts: 2, settings: true };
+    }
+    const taskActMatch = path.match(/^tasks\/([^/]+)\/(pause|resume|cancel)$/);
+    if (taskActMatch) {
+      const t = mockTasks.find(x => x.id === decodeURIComponent(taskActMatch[1]));
+      if (!t) throw new Error('任务不存在');
+      mockTaskAct(t, taskActMatch[2]);
+      return { ok: true };
+    }
+    if (path.startsWith('tasks/') && opts.method === 'DELETE') {
+      const id = decodeURIComponent(path.slice('tasks/'.length));
+      const i = mockTasks.findIndex(x => x.id === id);
+      if (i >= 0) mockTasks.splice(i, 1);
+      return { ok: true };
+    }
     if (path === 'accounts' && opts.method === 'POST') {
       mockAccounts.push({ id: 'demo-' + Date.now(), kind: body.kind,
         kindName: PAN_NAME[body.kind], label: body.label || PAN_NAME[body.kind],
         hasCredential: true });
       return { ok: true, warning: '' };
     }
-    if (opts.method === 'DELETE') { mockAccounts.length = 0; return {}; }
+    if (path.startsWith('accounts/') && opts.method === 'DELETE') {
+      const id = decodeURIComponent(path.slice('accounts/'.length));
+      const i = mockAccounts.findIndex(a => a.id === id);
+      if (i >= 0) mockAccounts.splice(i, 1);
+      return { ok: true };
+    }
     return {};
   };
 }
@@ -843,16 +920,32 @@ $$('#modeSeg .seg-item').forEach(b => b.onclick = () => setMode(b.dataset.mode))
 /* ── 任务 ── */
 let taskFilter = 'all';
 let lastTasks = [];
+let taskSearchQuery = '';
+const selectedTaskIds = new Set();
 $$('#taskFilter .seg-item').forEach(b => b.onclick = () => {
   taskFilter = b.dataset.filter;
   $$('#taskFilter .seg-item').forEach(x => x.classList.toggle('active', x === b));
   renderTasks(lastTasks);
 });
+$('taskSearch').addEventListener('input', (e) => {
+  taskSearchQuery = e.target.value.trim().toLowerCase();
+  $('taskSearchClear').classList.toggle('hidden', !taskSearchQuery);
+  renderTasks(lastTasks);
+});
+$('taskSearch').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.target.value = ''; e.target.dispatchEvent(new Event('input')); }
+});
+$('taskSearchClear').onclick = () => {
+  $('taskSearch').value = '';
+  $('taskSearch').dispatchEvent(new Event('input'));
+  $('taskSearch').focus();
+};
 async function loadTasks() {
   let tasks;
   try { tasks = await api('tasks'); } catch { return; }
   const running = tasks.filter(t => t.status === 'downloading' || t.status === 'queued').length;
   const pending = tasks.filter(t => t.status === 'pending' || t.status === 'paused');
+  const failed = tasks.filter(t => t.status === 'error');
   const banner = $('pendingBanner');
   banner.classList.toggle('hidden', !pending.length);
   if (pending.length)
@@ -864,7 +957,12 @@ async function loadTasks() {
   badge.textContent = running || '';
   $('pendingBtn').classList.toggle('hidden', !pending.length);
   $('pendingCount').textContent = pending.length;
+  $('retryFailedBtn').classList.toggle('hidden', !failed.length);
+  $('failedCount').textContent = failed.length;
   lastTasks = tasks;
+  // 清掉已不存在任务的勾选（被删/清空历史后批量栏不残留幽灵选择）
+  const alive = new Set(tasks.map(t => t.id));
+  [...selectedTaskIds].forEach(id => { if (!alive.has(id)) selectedTaskIds.delete(id); });
   renderTasks(tasks);
 }
 function taskMatchesFilter(t) {
@@ -875,38 +973,123 @@ function taskMatchesFilter(t) {
   if (taskFilter === 'completed') return t.status === 'completed';
   return true;
 }
+function taskMatchesSearch(t) {
+  if (!taskSearchQuery) return true;
+  const hay = [t.name, t.fullPath, t.dirPath, t.error, STATE_TEXT[t.status]]
+    .filter(Boolean).join(' ').toLowerCase();
+  return taskSearchQuery.split(/\s+/).every(w => hay.includes(w));
+}
+function visibleTasks() {
+  return lastTasks.filter(t => taskMatchesFilter(t) && taskMatchesSearch(t));
+}
+function updateBatchBar() {
+  const n = selectedTaskIds.size;
+  $('taskBatchBar').classList.toggle('hidden', !n);
+  $('taskBatchCount').textContent = `已选 ${n} 个任务`;
+  const vis = visibleTasks();
+  const visSelected = vis.filter(t => selectedTaskIds.has(t.id)).length;
+  const all = $('taskSelectAll');
+  all.checked = vis.length > 0 && visSelected === vis.length;
+  all.indeterminate = visSelected > 0 && visSelected < vis.length;
+}
+$('taskSelectAll').onchange = (e) => {
+  visibleTasks().forEach(t =>
+    e.target.checked ? selectedTaskIds.add(t.id) : selectedTaskIds.delete(t.id));
+  renderTasks(lastTasks);
+};
+$('taskBatchClear').onclick = () => { selectedTaskIds.clear(); renderTasks(lastTasks); };
+
+/* 单任务动作（行内按钮 / 右键菜单 / 批量兜底共用） */
+async function taskAction(act, id) {
+  if (act === 'delete')
+    return api('tasks/' + encodeURIComponent(id), { method: 'DELETE' });
+  // retry 在单任务 API 上等价于 resume（失败任务继续下载即重试）
+  const single = act === 'retry' ? 'resume' : act;
+  return post(`tasks/${encodeURIComponent(id)}/${single}`);
+}
+const BATCH_ACT_LABEL = { pause: '暂停', resume: '继续', retry: '重试', delete: '删除' };
+/* 批量动作：优先新 API api/tasks/batch；后端未就绪（404/405/501）时
+   逐个走已有单任务 API 兜底，单个失败不中断其余 */
+async function batchTaskAction(action, ids) {
+  if (!ids.length) return;
+  if (action === 'delete'
+      && !confirm(`删除选中的 ${ids.length} 条任务记录？已下载文件不会被删除。`)) return;
+  const label = BATCH_ACT_LABEL[action] || action;
+  try {
+    const r = await post('tasks/batch', { action, ids });
+    const okN = r?.succeeded ?? r?.ok ?? r?.count ?? ids.length;
+    const failN = r?.failed ?? Math.max(0, ids.length - okN);
+    island(failN ? `批量${label}：${okN} 个成功，${failN} 个失败`
+                 : `已批量${label} ${okN} 个任务`, failN ? 'error' : 'success');
+  } catch (e) {
+    if (![404, 405, 501].includes(e.status)) { island(e.message, 'error'); return; }
+    let okN = 0; const failures = [];
+    for (const id of ids) {
+      try { await taskAction(action, id); okN++; }
+      catch (err) { failures.push(err.message); }
+    }
+    island(failures.length
+      ? `批量${label}：${okN} 个成功，${failures.length} 个失败（${failures[0]}）`
+      : `已批量${label} ${okN} 个任务`, failures.length ? 'error' : 'success');
+  }
+  if (action === 'delete') ids.forEach(id => selectedTaskIds.delete(id));
+  await loadTasks();
+}
+$$('#taskBatchBar [data-batch-act]').forEach(b => b.onclick = () =>
+  batchTaskAction(b.dataset.batchAct, [...selectedTaskIds]));
+/* 失败一键重试全部：优先 api/tasks/retry-failed，未就绪时对失败任务批量 retry */
+$('retryFailedBtn').onclick = async () => {
+  const failedIds = lastTasks.filter(t => t.status === 'error').map(t => t.id);
+  if (!failedIds.length) return island('没有失败任务', 'info');
+  try {
+    const r = await post('tasks/retry-failed');
+    const n = r?.succeeded ?? r?.started ?? r?.count ?? failedIds.length;
+    island(`已重试 ${n} 个失败任务`, 'success');
+    await loadTasks();
+  } catch (e) {
+    if ([404, 405, 501].includes(e.status)) await batchTaskAction('retry', failedIds);
+    else island(e.message, 'error');
+  }
+};
+
 function renderTasks(all) {
-  const tasks = all.filter(taskMatchesFilter);
+  const tasks = all.filter(t => taskMatchesFilter(t) && taskMatchesSearch(t));
   const box = $('taskList');
+  updateBatchBar();
   if (!tasks.length) {
     box.innerHTML = all.length
-      ? '<div class="empty"><div class="empty-title">没有符合筛选的任务</div></div>'
+      ? '<div class="empty"><div class="empty-title">没有符合筛选的任务</div>'
+        + (taskSearchQuery
+          ? `<div class="empty-sub">搜索「${esc(taskSearchQuery)}」无结果，可清除搜索或切换筛选</div>` : '')
+        + '</div>'
       : '<div class="empty"><div class="empty-title">暂无下载任务</div>'
         + '<div class="empty-sub">在「下载」页解析链接并选择文件后，任务会出现在这里</div></div>';
     return;
   }
   box.innerHTML = tasks.map(t => {
     const cls = t.status === 'completed' ? 'done' : t.status === 'error' ? 'err' : '';
+    const selected = selectedTaskIds.has(t.id);
     const fileActions = (t.fullPath
-      ? `<button class="btn ghost" data-file-act="path" data-id="${t.id}">路径</button>` : '')
+      ? `<button class="btn ghost" data-file-act="path" data-id="${esc(t.id)}">路径</button>` : '')
       + (t.status === 'completed' && t.previewable && t.fileExists
-      ? `<button class="btn ghost" data-file-act="preview" data-id="${t.id}">预览</button>` : '');
+      ? `<button class="btn ghost" data-file-act="preview" data-id="${esc(t.id)}">预览</button>` : '');
     const actions = fileActions + (t.status === 'downloading' || t.status === 'queued'
-      ? `<button class="btn ghost" data-act="pause" data-id="${t.id}">暂停</button>
-         <button class="btn danger" data-act="cancel" data-id="${t.id}">取消</button>`
+      ? `<button class="btn ghost" data-act="pause" data-id="${esc(t.id)}">暂停</button>
+         <button class="btn danger" data-act="cancel" data-id="${esc(t.id)}">取消</button>`
       : t.status === 'paused' || t.status === 'pending'
-      ? `<button class="btn ghost" data-act="resume" data-id="${t.id}">继续下载</button>
-         <button class="btn danger" data-act="cancel" data-id="${t.id}">取消</button>
-         <button class="btn danger" data-act="delete" data-id="${t.id}">删除</button>`
+      ? `<button class="btn ghost" data-act="resume" data-id="${esc(t.id)}">继续下载</button>
+         <button class="btn danger" data-act="cancel" data-id="${esc(t.id)}">取消</button>
+         <button class="btn danger" data-act="delete" data-id="${esc(t.id)}">删除</button>`
       : t.status === 'error'
-      ? `<button class="btn ghost" data-act="resume" data-id="${t.id}">重试</button>
-         <button class="btn danger" data-act="delete" data-id="${t.id}">删除</button>`
-      : `<button class="btn danger" data-act="delete" data-id="${t.id}">删除</button>`);
-    return `<div class="task-item">
+      ? `<button class="btn ghost" data-act="retry" data-id="${esc(t.id)}">重试</button>
+         <button class="btn danger" data-act="delete" data-id="${esc(t.id)}">删除</button>`
+      : `<button class="btn danger" data-act="delete" data-id="${esc(t.id)}">删除</button>`);
+    return `<div class="task-item${selected ? ' selected' : ''}" data-task-id="${esc(t.id)}" title="右键查看更多操作">
       <div class="task-row">
+        <input type="checkbox" class="task-check" data-check-id="${esc(t.id)}" ${selected ? 'checked' : ''} title="勾选后可批量操作">
         <span class="tname" title="${esc(t.name)}">${esc(t.name)}</span>
         <span class="tsize">${fmtSize(t.downloaded)} / ${fmtSize(t.size)} · ${fmtSpeed(t.speed)}</span>
-        <span class="state ${t.status}">${STATE_TEXT[t.status] || t.status}</span>
+        <span class="state ${esc(t.status)}">${esc(STATE_TEXT[t.status] || t.status)}</span>
         <span class="task-actions">${actions}</span>
       </div>
       <div class="progress-row">
@@ -919,6 +1102,12 @@ function renderTasks(all) {
         ? `<div class="task-path" title="NAS 完整路径">${esc(t.fullPath)}</div>` : ''}
     </div>`;
   }).join('');
+  box.querySelectorAll('input[data-check-id]').forEach(c => c.onchange = () => {
+    c.checked ? selectedTaskIds.add(c.dataset.checkId)
+              : selectedTaskIds.delete(c.dataset.checkId);
+    c.closest('.task-item')?.classList.toggle('selected', c.checked);
+    updateBatchBar();
+  });
   box.querySelectorAll('button[data-file-act]').forEach(b => b.onclick = () => {
     const task = lastTasks.find(x => x.id === b.dataset.id);
     if (!task) return;
@@ -927,17 +1116,75 @@ function renderTasks(all) {
   });
   box.querySelectorAll('button[data-act]').forEach(b => b.onclick = async () => {
     try {
-      if (b.dataset.act === 'delete') {
-        if (!confirm('删除这条任务记录？已下载文件不会被删除。')) return;
-        await api('tasks/' + encodeURIComponent(b.dataset.id), { method: 'DELETE' });
-      } else {
-        await post(`tasks/${encodeURIComponent(b.dataset.id)}/${b.dataset.act}`);
-      }
+      if (b.dataset.act === 'delete'
+          && !confirm('删除这条任务记录？已下载文件不会被删除。')) return;
+      await taskAction(b.dataset.act, b.dataset.id);
       await loadTasks();
     } catch (e) { island(e.message, 'error'); }
   });
 }
 $('refreshTasksBtn').onclick = loadTasks;
+
+/* ── 任务右键菜单 ── */
+function closeTaskCtxMenu() { $('taskCtxMenu').classList.add('hidden'); }
+function openTaskCtxMenu(task, x, y) {
+  const menu = $('taskCtxMenu');
+  const items = [];
+  if (['downloading', 'queued'].includes(task.status))
+    items.push(['pause', '暂停']);
+  if (['paused', 'pending', 'cancelled'].includes(task.status))
+    items.push(['resume', '继续下载']);
+  if (task.status === 'error') items.push(['retry', '重试']);
+  if (['downloading', 'queued', 'paused', 'pending'].includes(task.status))
+    items.push(['cancel', '取消']);
+  items.push(['-', '']);
+  items.push(['copyPath', '复制完整路径', !task.fullPath]);
+  items.push(['copyDir', '复制所在目录', !task.dirPath]);
+  items.push(['path', '查看路径', !task.fullPath]);
+  if (task.status === 'completed' && task.previewable && task.fileExists)
+    items.push(['preview', '预览']);
+  items.push(['-', '']);
+  items.push(['delete', '删除记录', false, true]);
+  menu.innerHTML = items.map(([act, label, disabled, danger]) => act === '-'
+    ? '<div class="ctx-sep"></div>'
+    : `<button type="button" role="menuitem" class="ctx-item${danger ? ' danger' : ''}"
+         data-ctx-act="${act}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`).join('');
+  menu.classList.remove('hidden');
+  // 定位并夹在视口内
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 8)) + 'px';
+  menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 8)) + 'px';
+  menu.querySelectorAll('[data-ctx-act]').forEach(b => b.onclick = async () => {
+    closeTaskCtxMenu();
+    const act = b.dataset.ctxAct;
+    try {
+      if (act === 'copyPath') return copyText(task.fullPath || '', '完整路径');
+      if (act === 'copyDir') return copyText(task.dirPath || '', '所在目录');
+      if (act === 'path') return openPathModal(task);
+      if (act === 'preview') return openPreview(task);
+      if (act === 'delete'
+          && !confirm('删除这条任务记录？已下载文件不会被删除。')) return;
+      await taskAction(act, task.id);
+      await loadTasks();
+    } catch (e) { island(e.message, 'error'); }
+  });
+}
+$('taskList').addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.task-item[data-task-id]');
+  if (!row) return;
+  const task = lastTasks.find(t => t.id === row.dataset.taskId);
+  if (!task) return;
+  e.preventDefault();
+  openTaskCtxMenu(task, e.clientX, e.clientY);
+});
+document.addEventListener('click', (e) => {
+  if (!$('taskCtxMenu').contains(e.target)) closeTaskCtxMenu();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeTaskCtxMenu();
+});
+addEventListener('resize', closeTaskCtxMenu);
+document.addEventListener('scroll', closeTaskCtxMenu, true);
 
 /* ── 任务文件：路径复制与视频预览 ── */
 let pathModalTask = null;
@@ -1682,28 +1929,67 @@ $('startBatchBtn').onclick = async () => {
   finally { btn.disabled = false; btn.textContent = '开始解析'; }
 };
 
-/* 粘贴即识别：shareText 粘贴多条链接时自动转批量解析，单条保持原流程 */
+/* 粘贴即识别：多链接自动转批量解析；单链接自动提取提取码填入提取码框；
+   在页面任意非输入区粘贴分享文本也会自动送进解析框 */
+function extractPasscode(text) {
+  const s = String(text || '');
+  const m = s.match(/(?:提取码|访问码|密码|passcode|pwd)\s*[:：=]?\s*([A-Za-z0-9]{4,8})/i)
+    || s.match(/[?&#]pwd=([A-Za-z0-9]{4,8})/i);
+  return m ? m[1] : '';
+}
+function extractUrls(text) {
+  return String(text || '').match(/https?:\/\/[^\s，。；、"'<>）)]+/g) || [];
+}
+async function handlePastedShareText(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return false;
+  let count = 0;
+  try { count = (await post('share/split', { text: trimmed })).count || 0; }
+  catch { count = extractUrls(trimmed).length; } // split 未就绪时本地数链接兜底
+  if (count > 1) {
+    $('shareText').value = extractUrls(trimmed)[0] || '';
+    island(`识别到 ${count} 个分享链接，已自动批量解析`, 'success');
+    try { await parseBatch(trimmed); }
+    catch (err) { island(err.message, 'error'); }
+    return true;
+  }
+  if (count === 1) {
+    const url = extractUrls(trimmed)[0];
+    const code = extractPasscode(trimmed);
+    $('shareText').value = url;
+    if (code) {
+      $('passcode').value = code;
+      island('已识别分享链接与提取码 ' + code + '，点「解析」即可', 'success');
+    }
+    $('shareText').focus();
+    return true;
+  }
+  return false;
+}
 $('shareText').addEventListener('paste', (e) => {
   const text = (e.clipboardData || window.clipboardData)?.getData('text') || '';
   if (!text.trim()) return;
   e.preventDefault();
   (async () => {
-    let count = 0;
-    try { count = (await post('share/split', { text })).count || 0; }
-    catch { count = 0; }
-    if (count > 1) {
-      $('shareText').value = text.trim().split(/\s+/)[0] || '';
-      island(`识别到 ${count} 个分享链接，已自动批量解析`, 'success');
-      try { await parseBatch(text); }
-      catch (err) { island(err.message, 'error'); }
-    } else {
-      // 单条：按普通粘贴处理（替换选中内容）
-      const el = $('shareText');
-      const { selectionStart: s, selectionEnd: en } = el;
-      el.value = el.value.slice(0, s) + text.trim() + el.value.slice(en);
-      el.focus();
-    }
+    if (await handlePastedShareText(text)) return;
+    // 非分享文本：按普通粘贴处理（替换选中内容）
+    const el = $('shareText');
+    const { selectionStart: s0, selectionEnd: en } = el;
+    el.value = el.value.slice(0, s0) + text.trim() + el.value.slice(en);
+    el.focus();
   })();
+});
+/* 页面级粘贴：焦点不在输入控件时，粘贴含分享链接的文本直接进解析框 */
+document.addEventListener('paste', (e) => {
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'
+      || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  const text = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+  if (!extractUrls(text).length) return;
+  e.preventDefault();
+  switchView('home');
+  setMode('share');
+  handlePastedShareText(text);
 });
 
 /* ══════ 运行日志 ══════ */
@@ -1822,25 +2108,72 @@ $('diagBtn').addEventListener('click', (e) => {
 
 /* ── 设置页 ── */
 let currentSettings = null;
-const completedSeen = new Set();
+const prevTaskStatus = new Map();
 let firstTaskLoad = true;
 function notifyCompletions(tasks) {
   const mode = currentSettings?.completionNotify || 'island';
   for (const t of tasks) {
-    if (t.status !== 'completed') continue;
-    if (!completedSeen.has(t.id)) {
-      completedSeen.add(t.id);
-      if (firstTaskLoad || mode === 'none') continue;
+    const prev = prevTaskStatus.get(t.id);
+    prevTaskStatus.set(t.id, t.status);
+    if (firstTaskLoad || prev === t.status) continue;
+    // 只有从其他状态跃迁进来才通知；首次加载的历史完成/失败不刷屏
+    if (t.status === 'completed' && prev !== undefined) {
+      if (mode === 'none') continue;
       if (mode === 'browser' && 'Notification' in window
           && Notification.permission === 'granted') {
-        new Notification('鸽子下载完成', { body: t.name });
-      } else {
-        island('下载完成：' + t.name, 'success');
+        try {
+          const n = new Notification('鸽子下载完成', {
+            body: t.name, icon: 'logo.png', tag: 'gezi-' + t.id,
+          });
+          n.onclick = () => { window.focus(); switchView('tasks'); n.close(); };
+          continue;
+        } catch { /* 通知构造失败时回退灵动岛 */ }
       }
+      island('下载完成：' + t.name, 'success');
+    } else if (t.status === 'error' && prev !== undefined && mode !== 'none') {
+      island('下载失败：' + t.name + (t.error ? '（' + t.error + '）' : ''), 'error');
     }
   }
+  // 清掉已删除任务的状态记录
+  const alive = new Set(tasks.map(t => t.id));
+  [...prevTaskStatus.keys()].forEach(id => { if (!alive.has(id)) prevTaskStatus.delete(id); });
   firstTaskLoad = false;
 }
+/* 浏览器通知授权入口（设置页） */
+function refreshNotifyAuthState() {
+  const btn = $('notifyAuthBtn'), state = $('notifyAuthState');
+  if (!('Notification' in window)) {
+    btn.disabled = true;
+    state.textContent = '当前浏览器不支持通知';
+    return;
+  }
+  if (!window.isSecureContext) {
+    btn.disabled = true;
+    state.textContent = '非安全上下文（HTTP 直连）无法授权，请从飞牛桌面入口（HTTPS 网关）打开';
+    return;
+  }
+  const perm = Notification.permission;
+  btn.disabled = perm === 'granted';
+  btn.textContent = perm === 'granted' ? '已授权' : '授权通知';
+  state.textContent = perm === 'granted' ? '已授权，任务完成时弹出系统通知'
+    : perm === 'denied' ? '已被浏览器拒绝，请在浏览器站点设置中重新允许'
+    : '尚未授权';
+}
+$('notifyAuthBtn').onclick = async () => {
+  if (!('Notification' in window)) return;
+  try {
+    const perm = await Notification.requestPermission();
+    refreshNotifyAuthState();
+    if (perm === 'granted') {
+      island('浏览器通知已授权', 'success');
+      // 顺手把通知方式切到浏览器通知（未保存，保存设置后生效）
+      if ($('setCompletionNotify').value === 'island')
+        $('setCompletionNotify').value = 'browser';
+    } else island('未获得通知授权，将继续用页面内提示', 'error');
+  } catch (e) { island('通知授权失败：' + e.message, 'error'); }
+};
+refreshNotifyAuthState();
+
 async function loadSettings() {
   try {
     const s = await api('settings');
@@ -1861,6 +2194,10 @@ async function loadSettings() {
     $('setXunleiConcurrency').value = s.xunleiConcurrency;
     $('setAutoResume').checked = !!s.autoResume;
     $('setCompletionNotify').value = s.completionNotify || 'island';
+    const hasVerify = Object.prototype.hasOwnProperty.call(s, 'verifyHashOnComplete');
+    $('setVerifyChecksumRow').classList.toggle('hidden', !hasVerify);
+    if (hasVerify) $('setVerifyChecksum').checked = !!s.verifyHashOnComplete;
+    refreshNotifyAuthState();
     $('setProxyMode').value = s.proxyMode || 'none';
     $('setProxyHost').value = s.proxyHost || '';
     $('setProxyPort').value = s.proxyPort || 0;
@@ -1891,6 +2228,10 @@ $('saveSettingsBtn').onclick = async () => {
     xunleiConcurrency: num('setXunleiConcurrency'),
     autoResume: $('setAutoResume').checked,
     completionNotify: $('setCompletionNotify').value,
+    // 校验开关仅在后端已支持（GET 返回该字段）时回传，避免旧后端拒绝未知字段
+    ...(currentSettings
+      && Object.prototype.hasOwnProperty.call(currentSettings, 'verifyHashOnComplete')
+      ? { verifyHashOnComplete: $('setVerifyChecksum').checked } : {}),
     proxyMode: $('setProxyMode').value,
     proxyHost: $('setProxyHost').value.trim(),
     proxyPort: num('setProxyPort'),
@@ -2108,6 +2449,191 @@ $('clearFinishedBtn').onclick = async () => {
   } catch (e) { island(e.message, 'error'); }
 };
 
+/* ── 备份导出 / 导入 ── */
+function backupFileNameFromDisposition(cd) {
+  if (!cd) return '';
+  const star = cd.match(/filename\*=UTF-8''([^;]+)/i);
+  if (star) { try { return decodeURIComponent(star[1]); } catch { /* 落到普通 filename */ } }
+  const plain = cd.match(/filename="?([^";]+)"?/i);
+  return plain ? plain[1] : '';
+}
+function downloadBlob(blob, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+}
+$('backupExportBtn').onclick = async () => {
+  const password = $('backupExportPassword').value;
+  if (!password || password.length < 8) return island('备份口令至少 8 位', 'error');
+  const btn = $('backupExportBtn');
+  btn.disabled = true;
+  try {
+    if (DEMO) {
+      const blob = new Blob([JSON.stringify(
+        { demo: true, app: 'gezi-downloader', version: '0.0.11' }, null, 2)],
+        { type: 'application/octet-stream' });
+      downloadBlob(blob, 'gezi-backup-demo.bak');
+      $('backupHint').textContent = '演示模式：已生成模拟备份文件';
+      island('演示模式：备份已导出', 'success');
+      return;
+    }
+    const res = await fetch('api/settings/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    if (!res.ok) {
+      let msg = `导出失败 (${res.status})`;
+      try { const d = await res.json(); msg = d.error || d.message || msg; } catch { /* 非 JSON 错误体 */ }
+      if ([404, 405, 501].includes(res.status)) msg = '当前后端版本尚不支持备份导出';
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const name = backupFileNameFromDisposition(res.headers.get('Content-Disposition'))
+      || `gezi-backup-${ts}.bak`;
+    downloadBlob(blob, name);
+    $('backupHint').textContent = '已导出 ' + name + '，请妥善保管文件与口令';
+    island('备份已导出：' + name, 'success');
+  } catch (e) { island(e.message, 'error'); }
+  finally { btn.disabled = false; }
+};
+function arrayBufferToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK)
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  return btoa(bin);
+}
+$('backupImportBtn').onclick = async () => {
+  const file = $('backupImportFile').files?.[0];
+  const password = $('backupImportPassword').value;
+  const mode = $('backupImportMode').value === 'overwrite' ? 'overwrite' : 'skip';
+  if (!file) return island('请先选择备份文件', 'error');
+  if (!password) return island('请输入备份口令', 'error');
+  if (mode === 'overwrite'
+      && !confirm('覆盖模式：同名账号与设置将以备份为准，确定导入？')) return;
+  const btn = $('backupImportBtn');
+  btn.disabled = true;
+  try {
+    const content = await file.text();
+    const r = await post('settings/import', { password, mergeStrategy: mode, content, applySettings: true });
+    const detail = r?.message
+      || ('新增账号 ' + (r?.accountsAdded ?? 0) + '、覆盖 ' + (r?.accountsOverwritten ?? 0)
+        + '、跳过 ' + (r?.accountsSkipped ?? 0) + '，新增任务 ' + (r?.jobsAdded ?? 0)
+        + (r?.settingsApplied ? '，设置已恢复' : '') + (r?.warning ? '；' + r.warning : ''));
+    $('backupHint').textContent = '导入完成：' + detail;
+    island('备份导入完成：' + detail, 'success');
+    await refreshAll();
+    await loadSettings();
+  } catch (e) {
+    island([404, 405, 501].includes(e.status)
+      ? '当前后端版本尚不支持备份导入' : e.message, 'error');
+  } finally { btn.disabled = false; }
+};
+
+/* ── 书签脚本：按当前访问地址（网关前缀/独立端口）推导应用根地址 ── */
+function appBaseUrl() {
+  // document.baseURI 已由 index.html 头部脚本按网关前缀修正
+  const u = new URL(document.baseURI);
+  u.search = ''; u.hash = '';
+  if (!u.pathname.endsWith('/')) u.pathname += '/';
+  return u.href;
+}
+function buildBookmarklet() {
+  const base = appBaseUrl();
+  const code = "javascript:(function(){"
+    + "var s=String(window.getSelection?window.getSelection():'');"
+    + "var u=location.href;"
+    + "window.open(" + JSON.stringify(base)
+    + "+'?url='+encodeURIComponent(u)"
+    + "+'&title='+encodeURIComponent(document.title||'')"
+    + "+'&text='+encodeURIComponent(s),'_blank');"
+    + "})();";
+  return code;
+}
+function refreshBookmarklet() {
+  const link = $('bookmarkletLink');
+  link.href = buildBookmarklet();
+  $('bookmarkletHint').textContent =
+    '书签脚本指向：' + appBaseUrl() + '（按当前访问地址生成，换入口访问时请重新拖拽）';
+}
+$('bookmarkletLink').addEventListener('click', (e) => {
+  e.preventDefault();
+  island('把这个按钮拖到浏览器书签栏，之后在分享页点它即可', 'info');
+});
+$('bookmarkletCopyBtn').onclick = () =>
+  copyText(buildBookmarklet(), '书签脚本（新建书签后粘贴为网址）');
+refreshBookmarklet();
+
+/* ── PWA：Service Worker 注册（容错）+ share_target / 书签脚本参数解析 ── */
+function registerServiceWorker() {
+  if (DEMO) return; // 演示模式不注册，避免缓存干扰预览
+  if (!('serviceWorker' in navigator)) return;
+  if (!/^https?:$/.test(location.protocol)) return;
+  // 相对路径：作用域自动落在网关前缀 /app/gezi-downloader/（或独立端口 /）下；
+  // 网关/HTTPS 限制导致注册失败时静默降级，不影响正常使用
+  navigator.serviceWorker.register('sw.js').catch(() => { /* 静默容错 */ });
+}
+let deferredInstallPrompt = null;
+addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  $('pwaState').textContent = '可安装：点浏览器菜单「安装应用」';
+});
+addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  $('pwaState').textContent = '已安装为应用';
+});
+if (matchMedia('(display-mode: standalone)').matches || navigator.standalone)
+  $('pwaState').textContent = '正以已安装应用方式运行';
+/* 解析 ?title=&text=&url=（PWA share_target 与书签脚本共用）：
+   填入解析框并在账号就绪后自动解析；处理后清掉地址栏参数防刷新重复解析 */
+function consumeShareParams() {
+  const q = new URLSearchParams(location.search);
+  const title = q.get('title') || '';
+  const text = q.get('text') || '';
+  const url = q.get('url') || '';
+  if (!title && !text && !url) return null;
+  q.delete('title'); q.delete('text'); q.delete('url');
+  const rest = q.toString();
+  history.replaceState(null, '',
+    location.pathname + (rest ? '?' + rest : '') + location.hash);
+  // 组合候选文本：url 优先，其次 text 里找链接，再退回整段文本
+  const combined = [url, text, title].filter(Boolean).join('\n');
+  const urls = extractUrls(combined);
+  return { combined, urls, passcode: extractPasscode(combined) };
+}
+async function applyShareParams(share) {
+  if (!share) return;
+  switchView('home');
+  setMode('share');
+  if (share.urls.length === 1) {
+    $('shareText').value = share.urls[0];
+    if (share.passcode) $('passcode').value = share.passcode;
+  } else if (share.urls.length > 1) {
+    $('shareText').value = share.urls[0];
+    if (share.passcode) $('passcode').value = share.passcode;
+  } else {
+    $('shareText').value = share.combined.trim();
+    if (share.passcode) $('passcode').value = share.passcode;
+  }
+  if (!accounts.length) {
+    island('已收到分享链接，请先在「登录」页添加账号后再解析', 'error');
+    return;
+  }
+  island('已收到分享链接，正在自动解析…', 'info');
+  try {
+    if (share.urls.length > 1) await parseBatch(share.combined);
+    else if (share.urls.length === 1) await parseShare();
+    else island('分享内容里没有识别到链接，已填入解析框请确认', 'error');
+  } catch (e) { island(e.message, 'error'); }
+}
+
 /* ── 启动 ── */
 async function refreshAll() {
   await Promise.all([loadStatus(), loadAccounts(), loadTasks()]);
@@ -2115,5 +2641,9 @@ async function refreshAll() {
 applyTheme();
 showTip();
 resetTipTimer();
-refreshAll().then(() => loadSettings()).catch(e => island(e.message, 'error'));
+registerServiceWorker();
+const pendingShare = consumeShareParams();
+refreshAll().then(() => loadSettings())
+  .then(() => applyShareParams(pendingShare))
+  .catch(e => island(e.message, 'error'));
 setInterval(() => loadTasks().catch(() => {}), 1500);

@@ -191,7 +191,7 @@ provider.Mappings[".js"] = "application/javascript; charset=utf-8";
 app.UseDefaultFiles(new DefaultFilesOptions { DefaultFileNames = { "index.html" } });
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = provider });
 
-string Version = "0.0.10";
+string Version = "0.0.11";
 
 app.MapGet("/api/status", (HttpContext ctx, GeZiState state, DownloadManager mgr) => Results.Ok(new
 {
@@ -215,6 +215,10 @@ app.MapGet("/api/status", (HttpContext ctx, GeZiState state, DownloadManager mgr
     accounts = state.ListAccounts().Count,
     runningTasks = mgr.CountByStatus("downloading", "queued"),
     pendingTasks = mgr.CountByStatus("pending", "paused"),
+    // 0.0.11：多任务总速度/已分配连接/最新完成事件序号（前端通知轮询基线）
+    totalSpeedBps = mgr.ScheduleSnapshot().totalSpeedBps,
+    allocatedConnections = mgr.ScheduleSnapshot().allocatedConnections,
+    lastEventSeq = mgr.LastEventSeq,
     pans = PanProviderRegistry.All.Select(k => new
     {
         kind = k.ToString(),
@@ -340,7 +344,57 @@ app.MapPost("/api/download", async (HttpContext ctx, GeZiState state, DownloadMa
     return Results.Ok(await mgr.StartDownloadsAsync(shareRef, files, account, dir, chunks));
 });
 
-app.MapGet("/api/tasks", (DownloadManager mgr) => Results.Ok(mgr.ListJobs()));
+// 任务列表：keyword=文件名包含、status=逗号分隔多状态（均可选，0.0.11）
+app.MapGet("/api/tasks", (HttpContext ctx, DownloadManager mgr) =>
+    Results.Ok(mgr.ListJobs(
+        ctx.Request.Query["keyword"].ToString(),
+        ctx.Request.Query["status"].ToString())));
+// 批量操作：{action: pause|resume|delete|retry, ids:[...]} 逐条报告
+app.MapPost("/api/tasks/batch", async (HttpContext ctx, DownloadManager mgr) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        var ids = new List<string>();
+        if (root.TryGetProperty("ids", out var idsEl)
+            && idsEl.ValueKind == JsonValueKind.Array)
+            foreach (var el in idsEl.EnumerateArray())
+                if (el.ValueKind == JsonValueKind.String)
+                    ids.Add(el.GetString());
+        var results = await mgr.BatchOperateAsync(GetStr(root, "action"), ids);
+        return Results.Ok(new
+        {
+            ok = true,
+            succeeded = results.Count(r => r.Ok),
+            failed = results.Count(r => !r.Ok),
+            results = results.Select(r => r.ToDto()).ToList(),
+        });
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+// 重试全部失败任务
+app.MapPost("/api/tasks/retry-failed", async (DownloadManager mgr) =>
+{
+    var results = await mgr.RetryAllFailedAsync();
+    return Results.Ok(new
+    {
+        ok = true,
+        total = results.Count,
+        started = results.Count(r => r.Ok),
+        failed = results.Count(r => !r.Ok),
+        results = results.Select(r => r.ToDto()).ToList(),
+    });
+});
+// 任务终态事件增量轮询（完成通知）：after=上次 lastSeq，limit<=200
+app.MapGet("/api/tasks/events", (HttpContext ctx, DownloadManager mgr) =>
+{
+    long after = long.TryParse(ctx.Request.Query["after"].ToString(), out var a) ? a : 0;
+    int limit = int.TryParse(ctx.Request.Query["limit"].ToString(), out var l) && l > 0
+        ? l : 100;
+    var (events, lastSeq) = mgr.ListEvents(after, limit);
+    return Results.Ok(new { events, lastSeq });
+});
 app.MapPost("/api/tasks/{id}/pause", (string id, DownloadManager mgr) =>
     Results.Ok(new { ok = mgr.Pause(id) }));
 app.MapPost("/api/tasks/{id}/resume", async (string id, DownloadManager mgr) =>
@@ -450,6 +504,10 @@ app.MapPut("/api/settings", async (HttpContext ctx, GeZiState state, DownloadMan
             AutoResume = GetBool(root, "autoResume"),
             CompletionNotify = GetStr(root, "completionNotify"),
             HistoryLimit = GetInt(root, "historyLimit", cur.HistoryLimit),
+            // 缺省保持现值（旧前端不带此字段时不误关已开启的哈希校验）
+            VerifyHashOnComplete = root.TryGetProperty("verifyHashOnComplete", out _)
+                ? GetBool(root, "verifyHashOnComplete")
+                : cur.VerifyHashOnComplete,
         };
         // proxyPassword：缺省/空 = 保持原密码；clearProxyPassword=true = 清除
         string proxyPassword = null;
@@ -467,6 +525,68 @@ app.MapPut("/api/settings", async (HttpContext ctx, GeZiState state, DownloadMan
     }
 });
 
+
+// ── 设置备份/导入导出（0.0.11） ──
+// 导出：{password} → 加密包文件下载（设置+账号凭据+任务记录，
+// AES-GCM+PBKDF2，文件内无明文凭据；口令不落盘不进日志）。
+app.MapPost("/api/settings/export", async (HttpContext ctx, GeZiState state) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        string password = GetStr(body.RootElement, "password");
+        string envelope = SettingsBackup.Encrypt(
+            state.BuildBackupPayload(Version), password);
+        password = "";
+        WebLog.Instance.Info("settings", "已导出加密备份包");
+        string fileName = "gezi-backup-"
+            + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".gezibak";
+        return Results.File(Encoding.UTF8.GetBytes(envelope),
+            "application/json; charset=utf-8", fileName);
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
+
+// 导入：{password, content: 备份文件文本, mergeStrategy: overwrite|skip,
+// applySettings: bool（缺省 true）} → 合并计数。账号同 id 按策略
+// 覆盖/跳过，任务同 id 一律跳过；导入的待续传任务立即可见可续传。
+app.MapPost("/api/settings/import", async (
+    HttpContext ctx, GeZiState state, DownloadManager mgr) =>
+{
+    try
+    {
+        var body = await JsonDocument.ParseAsync(ctx.Request.Body);
+        var root = body.RootElement;
+        string password = GetStr(root, "password");
+        string payload = SettingsBackup.Decrypt(GetStr(root, "content"), password);
+        password = "";
+        bool applySettings = !root.TryGetProperty("applySettings", out var asEl)
+            || asEl.ValueKind != JsonValueKind.False;
+        var result = state.ImportBackupPayload(
+            payload, GetStr(root, "mergeStrategy"), applySettings);
+        payload = "";
+        int jobsVisible = mgr.ReloadJobsFromState();
+        mgr.ApplySettings();
+        WebLog.Instance.Info("settings",
+            $"导入备份完成 accountsAdded={result.AccountsAdded} "
+            + $"overwritten={result.AccountsOverwritten} skipped={result.AccountsSkipped} "
+            + $"jobsAdded={result.JobsAdded} jobsSkipped={result.JobsSkipped} "
+            + $"settingsApplied={result.SettingsApplied}");
+        return Results.Ok(new
+        {
+            ok = true,
+            accountsAdded = result.AccountsAdded,
+            accountsOverwritten = result.AccountsOverwritten,
+            accountsSkipped = result.AccountsSkipped,
+            jobsAdded = result.JobsAdded,
+            jobsSkipped = result.JobsSkipped,
+            jobsVisible,
+            settingsApplied = result.SettingsApplied,
+            warning = result.Warning,
+        });
+    }
+    catch (Exception ex) { return ApiError(ex); }
+});
 
 // ── 设置页保存目录浏览/新建（多根，锁在所选根内） ──
 // root = 根 id（缺省 default；授权根 id 见 DownloadRoots），

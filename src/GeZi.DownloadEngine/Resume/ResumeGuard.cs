@@ -97,6 +97,53 @@ namespace GeZi.DownloadEngine.Resume
         }
 
         /// <summary>
+        /// 单个半片实际要退的余量（0.0.11 修小文件续传全退重下）。
+        /// <para>
+        /// 🚨 原判据对小文件是灾难：8 MB 文件单片下了 7 MB，
+        /// partialChunks=1 ⇒ 余量 = 整批 16 MB &gt; 已下进度 ⇒ 位置退到 0，
+        /// 整个文件重下。写合并批 16 MB 是**上限**不是实际未落盘量：
+        /// 续传快照只在刷盘排空确认后才落盘（见 SaveResumeSnapshotAsync），
+        /// 记录的位置当时已进 OS 缓冲；余量真正要盖的只是断电时
+        /// 脏页丢失/撕裂写这一小段。
+        /// </para>
+        /// <para>
+        /// 封顶规则：余量不超过本片已下进度的 1/8（且不低于 64 KB 下限、
+        /// 4 KB 对齐）。大文件半片进度远大于批大小时封顶不触发，
+        /// 行为与原判据逐字一致；小文件只补尾部缺失段，不再全退。
+        /// </para>
+        /// </summary>
+        /// <param name="batchBytes">写合并批字节上限；≤0 表示默认 16 MB。</param>
+        /// <param name="partialChunks">有进度但未下完的分片数。</param>
+        /// <param name="position">本片已记录的已下字节。</param>
+        public static long MarginForChunk(long batchBytes, int partialChunks, long position)
+        {
+            long margin = ResumeSafetyMargin(batchBytes, partialChunks);
+            if (position > 0)
+            {
+                long cap = position / 8;
+                if (cap < MinResumeSafetyMargin) cap = MinResumeSafetyMargin;
+                if (margin > cap) margin = cap;
+            }
+            return margin - margin % ResumeMarginAlign;
+        }
+
+        /// <summary>
+        /// 半片续传位置：退余量、夹到 [0, length]、4 KB 向下对齐。
+        /// 已下满的片（position &gt;= length）原样保留，不退余量
+        /// （完整片在快照前已刷盘确认，退了反而白下）。
+        /// </summary>
+        public static long ResumedPosition(long position, long length, long margin)
+        {
+            if (position < 0) position = 0;
+            if (length < 0) length = 0;
+            if (position >= length) return length;
+            if (position == 0) return 0;
+            long p = position - (margin > 0 ? margin : 0);
+            if (p < 0) p = 0;
+            return p - p % ResumeMarginAlign;
+        }
+
+        /// <summary>
         /// 续传位图与数据文件是否对得上：文件存在，且长度盖住位图里所有**已落盘**的字节。
         /// <para>
         /// 🚨 2026-12-03（T10）：位图可信 ≠ 数据还在。用户删掉目标文件、清理磁盘、

@@ -55,6 +55,9 @@ public sealed class PersistedJob
     public string FileToken { get; set; } = "";
     public string FileMd5 { get; set; } = "";
 
+    /// <summary>源文件 SHA256（接口给出时；完成哈希校验用）。旧 JSON 无此字段为空串。</summary>
+    public string FileSha256 { get; set; } = "";
+
     /// <summary>转存临时文件 id（下载完成后清理；中断恢复后仍要清）。</summary>
     public List<string> StoredIds { get; set; } = new();
 

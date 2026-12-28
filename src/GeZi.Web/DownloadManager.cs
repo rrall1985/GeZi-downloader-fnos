@@ -31,6 +31,18 @@ public sealed class DownloadJob
     public double Speed { get; set; }
     public double Percent { get; set; }
     public int ActiveChunks { get; set; }
+
+    /// <summary>公平调度当前下发的在飞连接配额（0 = 未在跑/未分配）。</summary>
+    public int AllocatedChunks { get; set; }
+
+    /// <summary>
+    /// 完成校验状态："" 未完成 / "size" 大小校验通过 /
+    /// "hash" 哈希校验通过（设置开启且接口给了哈希）/
+    /// "failed" 校验失败（任务同时置 error）。
+    /// </summary>
+    public string VerifyState { get; set; } = "";
+    public string VerifyMessage { get; set; } = "";
+
     public string Status { get; set; } = "queued";
     public string Phase { get; set; } = "";
     public string Error { get; set; } = "";
@@ -47,6 +59,10 @@ public sealed class DownloadJob
     internal string FileFid = "";
     internal string FileToken = "";
     internal string FileMd5 = "";
+    internal string FileSha256 = "";
+
+    /// <summary>DTO 速度/ETA 的滑动窗口平滑（与 Downloaded 同源，见 SpeedWindow）。</summary>
+    internal readonly SpeedWindow SpeedWin = new();
     internal int ChunkCount;
     internal DownloadConfiguration Config;
     internal volatile bool Started;
@@ -73,6 +89,19 @@ public sealed class DownloadJob
             fullPath = DownloadManager.ToDisplayPath(containerPath);
             dirPath = DownloadManager.ToDisplayPath(Path.GetDirectoryName(containerPath));
         }
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        bool running = Status == "downloading";
+        // 速度以滑动窗口为准（停滞自动衰减）；窗口尚无数据时退回引擎值
+        double speed = running ? SpeedWin.BpsAt(nowMs) : 0;
+        if (running && speed <= 0)
+            speed = Speed;
+        long etaSeconds = Status == "completed" ? 0
+            : running ? SpeedWin.EtaSeconds(Downloaded, Size, nowMs) : -1;
+        double percent = Size > 0
+            ? Math.Clamp(Downloaded * 100.0 / Size, 0, 100)
+            : Math.Clamp(Percent, 0, 100);
+        if (Status == "completed")
+            percent = 100;
         return new
         {
             id = Id,
@@ -81,9 +110,13 @@ public sealed class DownloadJob
             destDir = DestDir,
             size = Size,
             downloaded = Downloaded,
-            speed = Speed,
-            percent = Percent,
+            speed,
+            etaSeconds,
+            percent,
             activeChunks = ActiveChunks,
+            allocatedChunks = AllocatedChunks,
+            verifyState = VerifyState,
+            verifyMessage = VerifyMessage,
             status = Status,
             phase = Phase,
             error = Error,
@@ -132,6 +165,8 @@ public sealed partial class DownloadManager
             }
         }
         DownloadConfiguration.SetGlobalRateLimit(s.MaxBytesPerSecond);
+        // 并发设置变更立即对在跑任务再平衡（配额动态下发）
+        RebalanceConnections();
     }
 
     /// <summary>
@@ -171,6 +206,7 @@ public sealed partial class DownloadManager
                 FileFid = pj.FileFid ?? "",
                 FileToken = pj.PlainFileToken(),
                 FileMd5 = pj.FileMd5 ?? "",
+                FileSha256 = pj.FileSha256 ?? "",
                 ChunkCount = pj.ChunkCount,
                 StoredIds = new List<string>(pj.StoredIds ?? new List<string>()),
                 Cts = new CancellationTokenSource(),
@@ -239,6 +275,7 @@ public sealed partial class DownloadManager
                 ShareStartFid = job.ShareStartFid ?? "0",
                 FileFid = job.FileFid ?? "",
                 FileMd5 = job.FileMd5 ?? "",
+                FileSha256 = job.FileSha256 ?? "",
                 StoredIds = new List<string>(job.StoredIds ?? new List<string>()),
                 ChunkCount = job.ChunkCount,
             };
@@ -727,6 +764,7 @@ public sealed partial class DownloadManager
                 FileFid = link.Fid ?? srcFile?.Fid ?? "",
                 FileToken = srcFile?.Token ?? "",
                 FileMd5 = link.Md5 ?? srcFile?.Md5 ?? "",
+                FileSha256 = link.Sha256 ?? "",
             };
             if (!string.IsNullOrEmpty(link.StoredId))
                 job.StoredIds.Add(link.StoredId);
@@ -823,9 +861,19 @@ public sealed partial class DownloadManager
         if (settings.MaxBytesPerSecond > 0)
             cfg.MaximumBytesPerSecond = settings.MaxBytesPerSecond;
         DownloadConfiguration.SetGlobalRateLimit(settings.MaxBytesPerSecond);
-        if (!string.IsNullOrEmpty(link.Sha256)) cfg.ExpectedSha256 = link.Sha256;
+        // 完成校验（0.0.11）：设置关（默认）= 快速校验（分片覆盖+大小，
+        // 毫秒级）；开 = 全量哈希（SHA256 优先/MD5，期望值来自直链，
+        // 续传重取链没给哈希时用任务记录里存的）。大小校验与
+        // .geziresume 清理确认在 RunJobAsync 收尾统一做，两种模式都有。
+        cfg.QuickVerify = !settings.VerifyHashOnComplete;
+        string expectSha256 = !string.IsNullOrEmpty(link.Sha256) ? link.Sha256 : job.FileSha256;
+        string expectMd5 = !string.IsNullOrEmpty(link.Md5) ? link.Md5 : job.FileMd5;
+        if (!string.IsNullOrEmpty(expectSha256)) cfg.ExpectedSha256 = expectSha256;
         if (!string.IsNullOrEmpty(link.Sha1)) cfg.ExpectedSha1 = link.Sha1;
-        if (!string.IsNullOrEmpty(link.Md5)) cfg.ExpectedMd5 = link.Md5;
+        if (!string.IsNullOrEmpty(expectMd5)) cfg.ExpectedMd5 = expectMd5;
+        job.VerifyState = "";
+        job.VerifyMessage = "";
+        job.SpeedWin.Reset();
 
         var dl = DownloadBuilder.New()
             .WithUrl(link.DownloadUrl)
@@ -839,7 +887,12 @@ public sealed partial class DownloadManager
             job.Downloaded = e.ReceivedBytesSize;
             job.Size = e.TotalBytesToReceive > 0 ? e.TotalBytesToReceive : job.Size;
             job.Speed = e.DisplaySpeed > 0 ? e.DisplaySpeed : e.BytesPerSecondSpeed;
-            job.Percent = e.ProgressPercentage;
+            // DTO 速度/ETA 走滑动窗口（与 Downloaded 同源、停滞衰减）
+            job.SpeedWin.Sample(job.Downloaded,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            job.Percent = job.Size > 0
+                ? Math.Clamp(job.Downloaded * 100.0 / job.Size, 0, 100)
+                : Math.Clamp(e.ProgressPercentage, 0, 100);
             job.ActiveChunks = e.ActiveChunks;
             job.Phase = e.Phase ?? "";
             if (!job.PauseRequested)
@@ -858,6 +911,11 @@ public sealed partial class DownloadManager
             {
                 job.Status = "error";
                 job.Error = ApiErrorText.DownloadError(e.Error);
+                if (job.Error.Contains("校验"))
+                {
+                    job.VerifyState = "failed";
+                    job.VerifyMessage = job.Error;
+                }
             }
             else
             {
@@ -984,6 +1042,8 @@ public sealed partial class DownloadManager
                 job.Status = "downloading";
                 PersistJob(job, force: true);
             }
+            // 新任务占槽：同网盘/全局配额重新均分（含本任务）
+            RebalanceConnections();
             await dl.StartAsync(job.Cts.Token).ConfigureAwait(false);
             // 引擎以完成事件为准；若事件未到而 StartAsync 已返回，按现状收尾
             if (job.Status is "downloading" or "queued")
@@ -993,6 +1053,8 @@ public sealed partial class DownloadManager
                     job.Error = "下载中断";
                 job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             }
+            // 完成审计：大小校验 + .geziresume 清理确认，假完成改判 error
+            AuditCompletedJob(job);
         }
         catch (OperationCanceledException)
         {
@@ -1013,7 +1075,12 @@ public sealed partial class DownloadManager
         {
             if (slotHeld) ReleaseSlot();
             job.Speed = 0;
+            job.SpeedWin.Reset();
+            job.AllocatedChunks = 0;
             PersistJob(job, force: true);
+            // 终态事件（前端通知轮询）+ 配额还给其余在跑任务
+            RecordTerminalEvent(job);
+            RebalanceConnections();
             if (job.Status == "completed" && job.StoredIds.Count > 0 && job.Provider != null)
             {
                 try { await job.Provider.CleanupStoredAsync(job.StoredIds).ConfigureAwait(false); }
@@ -1048,7 +1115,10 @@ public sealed partial class DownloadManager
         job.Download?.Pause();
         job.Status = "paused";
         job.Speed = 0;
+        job.SpeedWin.Reset();
         PersistJob(job, force: true);
+        // 暂停释放配额给其余在跑任务
+        RebalanceConnections();
         return true;
     }
 
@@ -1068,7 +1138,9 @@ public sealed partial class DownloadManager
             job.Download.Resume();
             job.Status = job.Started ? "downloading" : "queued";
             job.Error = "";
+            job.SpeedWin.Reset();
             PersistJob(job, force: true);
+            RebalanceConnections();
             return (true, "");
         }
         if (job.Status == "completed")
@@ -1196,6 +1268,7 @@ public sealed partial class DownloadManager
         if (job == null || job.Status is "completed" or "cancelled")
             return false;
         job.PauseRequested = false;
+        bool neverStarted = job.Download == null;
         if (job.Download != null && job.Started)
         {
             try { job.Download.Stop(); } catch { }
@@ -1203,8 +1276,14 @@ public sealed partial class DownloadManager
         try { job.Cts?.Cancel(); } catch { }
         job.Status = "cancelled";
         job.Speed = 0;
+        job.SpeedWin.Reset();
         job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         PersistJob(job, force: true);
+        // 从未启动的任务没有 RunJobAsync 收尾，事件在这里记；
+        // 跑过的任务由 RunJobAsync finally 统一记，避免重复。
+        if (neverStarted)
+            RecordTerminalEvent(job);
+        RebalanceConnections();
         return true;
     }
 
