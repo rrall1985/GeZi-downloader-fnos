@@ -12,8 +12,10 @@ namespace GeZi.Web;
 /// <summary>
 /// Web 版用户设置，持久化在 gezi.state.json 的 Settings 节点（与账号同文件，
 /// 复用原子写）。代理密码加密落盘、DTO 不回显明文。
-/// 默认值刻意保守：四网盘并发用实测安全值（夸克 512 / UC 256 / 阿里 64 /
-/// 迅雷 16），而非 PanConnBudget 的测试期 4096 全放开；用户可在设置页调高。
+/// 默认值刻意保守：八网盘并发用实测/上游安全值（夸克 512 / UC 256 / 阿里 64 /
+/// 迅雷 16 / 移动云盘 64 / 115 2048（上游）/ 天翼 32（上游）/ PikPak 64），
+/// 而非 PanConnBudget 的测试期 4096 全放开；用户可在设置页调高。
+/// 旧设置 JSON 无新字段时取属性默认值，向后兼容。
 /// </summary>
 public sealed class GeZiSettings
 {
@@ -39,6 +41,10 @@ public sealed class GeZiSettings
     public int UcConcurrency { get; set; } = 256;
     public int AliyunConcurrency { get; set; } = 64;
     public int XunleiConcurrency { get; set; } = 16;
+    public int C139Concurrency { get; set; } = 64;
+    public int Pan115Concurrency { get; set; } = 2048;
+    public int TianyiConcurrency { get; set; } = 32;
+    public int PikPakConcurrency { get; set; } = 64;
 
     /// <summary>代理模式：none（直连，默认）/ http / socks5 / system（环境变量代理）。</summary>
     public string ProxyMode { get; set; } = "none";
@@ -72,6 +78,10 @@ public sealed class GeZiSettings
         "Uc" => UcConcurrency,
         "Aliyun" => AliyunConcurrency,
         "Xunlei" => XunleiConcurrency,
+        "C139" => C139Concurrency,
+        "Pan115" => Pan115Concurrency,
+        "Tianyi" => TianyiConcurrency,
+        "PikPak" => PikPakConcurrency,
         _ => QuarkConcurrency,
     };
 
@@ -115,6 +125,10 @@ public sealed class GeZiSettings
         UcConcurrency = Math.Clamp(UcConcurrency, 1, 4096);
         AliyunConcurrency = Math.Clamp(AliyunConcurrency, 1, 4096);
         XunleiConcurrency = Math.Clamp(XunleiConcurrency, 1, 4096);
+        C139Concurrency = Math.Clamp(C139Concurrency, 1, 4096);
+        Pan115Concurrency = Math.Clamp(Pan115Concurrency, 1, 4096);
+        TianyiConcurrency = Math.Clamp(TianyiConcurrency, 1, 4096);
+        PikPakConcurrency = Math.Clamp(PikPakConcurrency, 1, 4096);
         HistoryLimit = Math.Clamp(HistoryLimit, 10, 1000);
 
         ProxyMode = (ProxyMode ?? "none").Trim().ToLowerInvariant();
@@ -152,6 +166,10 @@ public sealed class GeZiSettings
         ucConcurrency = UcConcurrency,
         aliyunConcurrency = AliyunConcurrency,
         xunleiConcurrency = XunleiConcurrency,
+        c139Concurrency = C139Concurrency,
+        pan115Concurrency = Pan115Concurrency,
+        tianyiConcurrency = TianyiConcurrency,
+        pikpakConcurrency = PikPakConcurrency,
         proxyMode = ProxyMode,
         proxyHost = ProxyHost,
         proxyPort = ProxyPort,

@@ -71,7 +71,7 @@ namespace GeZi.Core.Support
     /// 2026-11-02 修过一次，就是因为只有一份实现改对了、另一份还留着旧判据。
     /// </para>
     /// <para>
-    /// 所以现在只认一个事实：**「其他网盘」= 阿里 + 迅雷，UC 不算**。
+    /// 所以现在只认一个事实：**「其他网盘」= 阿里 + 迅雷 + 移动云盘 + 115 + 天翼 + PikPak，UC 不算**。
     /// 判据只此一处，四份实现都调它 —— 谁再写 <c>PanKind != 0</c> 就是回归。
     /// </para>
     /// </summary>
@@ -80,7 +80,9 @@ namespace GeZi.Core.Support
         /// <summary>这条网盘是不是「其他网盘」（协议独立、要走 provider）。UC 不算。</summary>
         public static bool IsProviderKind(PanKind kind)
         {
-            return kind == PanKind.Aliyun || kind == PanKind.Xunlei;
+            return kind == PanKind.Aliyun || kind == PanKind.Xunlei
+                || kind == PanKind.C139 || kind == PanKind.Pan115
+                || kind == PanKind.Tianyi || kind == PanKind.PikPak;
         }
 
         /// <summary>同上，入参是任务里存的整数形态（<c>PendingTask.PanKind</c>）。</summary>

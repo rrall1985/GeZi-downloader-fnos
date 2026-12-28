@@ -21,14 +21,26 @@ const CRED_FIELDS = {
     ['captchaToken', 'x-captcha-token（可选）'],
     ['deviceId', '设备 ID（可选）'],
   ],
+  C139: [['c139Cookie', '移动云盘登录 Cookie（整串粘贴，自动识别）']],
+  Pan115: [['pan115Cookie', '115 登录 Cookie（整串粘贴，自动识别 UID/CID/SEID）']],
+  Tianyi: [['tianyiCookie', '天翼登录 Cookie（整串粘贴，自动识别 COOKIE_LOGIN_USER）']],
+  PikPak: [
+    ['pikpakAccount', 'PikPak 账号（邮箱 / 手机号，账号密码登录用）'],
+    ['pikpakPassword', 'PikPak 密码（只用于本次登录，不保存）', 'password'],
+    ['pikpakRefreshToken', '或粘贴 refresh_token（自动识别，与账密二选一）'],
+  ],
 };
 const CRED_HINT = {
   Quark: 'Cookie 可从浏览器 F12 → Network → 任意 pan.quark.cn 请求头中复制；也支持扫码登录。',
   Uc: 'UC 网盘 Cookie（__puus），注意与夸克 Cookie 不同。',
   Aliyun: '网页登录后从浏览器存储或抓包获取 access_token；设备签名两项可选。',
   Xunlei: '从浏览器抓包获取 Authorization Bearer token；x-captcha-token 需过滑块验证。',
+  C139: '步骤：① 浏览器打开 yun.139.com 登录移动云盘；② F12 → Network → 任意请求 → 复制请求头里的整串 Cookie（须含 authorization）；③ 粘贴到上方，自动识别。',
+  Pan115: '步骤：① 浏览器打开 115.com 登录；② F12 → Network → 任意 115.com 请求 → 复制请求头里的整串 Cookie（须含 UID/CID/SEID）；③ 粘贴到上方，自动识别。',
+  Tianyi: '步骤：① 浏览器打开 cloud.189.cn 登录天翼云盘（请在与 NAS 相同出口的网络下操作，Cookie 绑定登录 IP）；② F12 → Network → 任意 cloud.189.cn 请求 → 复制整串 Cookie（须含 COOKIE_LOGIN_USER）；③ 粘贴到上方，自动识别。登录态会自动续期回写。',
+  PikPak: '填账号+密码点「保存账号」即登录（密码不保存）；也可粘贴 refresh_token。PikPak 是境外服务，直连不通时请先在「设置 → 代理」配置可用代理。',
 };
-const PAN_NAME = { Quark: '夸克网盘', Uc: 'UC 网盘', Aliyun: '阿里云盘', Xunlei: '迅雷云盘' };
+const PAN_NAME = { Quark: '夸克网盘', Uc: 'UC 网盘', Aliyun: '阿里云盘', Xunlei: '迅雷云盘', C139: '移动云盘', Pan115: '115网盘', Tianyi: '天翼云盘', PikPak: 'PikPak' };
 const QR_LOGIN_TEXT = {
   Quark: { title: '夸克网盘扫码登录', scan: '请用夸克 App 扫码登录' },
   Uc: { title: 'UC 网盘扫码登录', scan: '请用 UC 浏览器扫码登录' },
@@ -39,11 +51,11 @@ const STATE_TEXT = {
   completed: '已完成', cancelled: '已取消', error: '失败',
 };
 const TIPS = [
-  '粘贴分享链接时会自动识别夸克 / UC / 阿里云盘 / 迅雷云盘，无需手动选择网盘。',
+  '粘贴分享链接时会自动识别八家网盘（夸克 / UC / 阿里 / 迅雷 / 移动云盘 / 115 / 天翼 / PikPak），无需手动选择网盘。',
   '「自动」性能模式会按文件大小计算合适的连接数；机械盘会自动压低并发保护硬盘。',
   '中途暂停的任务可以随时继续，不会从头重下；「取消」会立刻清理本地残留。',
   '免转存直链下载不占用网盘空间，直链失效后任务会自动退避重试。',
-  '夸克 / UC / 阿里云盘支持扫码登录，迅雷支持短信或账号密码登录，无需手动抓 Cookie。',
+  '夸克 / UC / 阿里云盘支持扫码登录，迅雷支持短信或账号密码，PikPak 支持账号密码；移动云盘 / 115 / 天翼粘贴浏览器 Cookie 登录。',
   '下载目录就是 NAS 的 downloads 共享目录，可在文件管理里直接查看。',
   '直链被服务端限流时会自动退避，空闲后自动恢复，不用一直盯着。',
   '账号凭据加密保存在 NAS 本地，不会上传到任何第三方。',
@@ -358,13 +370,14 @@ if (DEMO) {
     maxBytesPerSecond: 0, maxConcurrentTasks: 3,
     defaultChunkCount: 0, globalConcurrency: 0, quarkConcurrency: 512,
     ucConcurrency: 256, aliyunConcurrency: 64, xunleiConcurrency: 16,
+    c139Concurrency: 64, pan115Concurrency: 2048, tianyiConcurrency: 32, pikpakConcurrency: 64,
     proxyMode: 'none', proxyHost: '', proxyPort: 0, proxyUsername: '',
     hasProxyPassword: false, autoResume: false,
     completionNotify: 'island', historyLimit: 200, verifyHashOnComplete: true };
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '0.0.12', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
+      version: '0.0.13', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
       viaGateway: true, webPasswordConfigured: false, standaloneNoPasswordWarning: false,
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
@@ -372,12 +385,16 @@ if (DEMO) {
         { name: 'UC 网盘', capabilities: ['免转存'] },
         { name: '阿里云盘', capabilities: [] },
         { name: '迅雷云盘', capabilities: [] },
+        { name: '移动云盘', capabilities: [] },
+        { name: '115网盘', capabilities: [] },
+        { name: '天翼云盘', capabilities: [] },
+        { name: 'PikPak', capabilities: [] },
       ],
     };
     if (path === 'update/check') return {
-      ok: true, currentVersion: '0.0.12', latestVersion: '0.0.12', hasUpdate: false,
+      ok: true, currentVersion: '0.0.13', latestVersion: '0.0.13', hasUpdate: false,
       releaseUrl: 'https://github.com/rrall1985/GeZi-downloader-fnos/releases',
-      message: '已是最新版本 v0.0.12（演示模式）',
+      message: '已是最新版本 v0.0.13（演示模式）',
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
@@ -501,6 +518,8 @@ if (DEMO) {
     }
     if (path === 'login/xunlei/sms/verify' || path === 'login/xunlei/password')
       return { ok: true, loggedIn: true, message: '演示模式：迅雷登录成功' };
+    if (path === 'login/pikpak/password')
+      return { ok: true, loggedIn: true, message: '演示模式：PikPak 登录成功' };
     const mockTaskAct = (t, act) => {
       if (!t) return false;
       if (act === 'pause' && ['downloading', 'queued'].includes(t.status)) {
@@ -646,7 +665,7 @@ async function loadAccounts() {
   refreshAccountsView();
 }
 function refreshAccountsView() {
-  // 四网盘列（原版登录页四列平铺 + 竖线分隔）
+  // 八网盘列（原版登录页四列两行平铺 + 竖线分隔）
   $('panColumns').innerHTML = Object.keys(PAN_NAME).map(kind => {
     const mine = accounts.filter(a => a.kind === kind);
     const status = mine.length
@@ -654,13 +673,24 @@ function refreshAccountsView() {
       : '<div class="pan-col-status">未登录</div>';
     const loginBtn = kind === 'Xunlei'
       ? '<button class="btn secondary sm pan-col-login" data-login="Xunlei">短信 / 密码登录</button>'
-      : `<button class="btn secondary sm pan-col-login" data-qr="${kind}">扫码登录</button>`;
+      : kind === 'PikPak'
+        ? '<button class="btn secondary sm pan-col-login" data-paste="PikPak">账号密码 / 粘贴登录</button>'
+        : (kind === 'C139' || kind === 'Pan115' || kind === 'Tianyi')
+          ? `<button class="btn secondary sm pan-col-login" data-paste="${kind}">粘贴 Cookie 登录</button>`
+          : `<button class="btn secondary sm pan-col-login" data-qr="${kind}">扫码登录</button>`;
     return `<div class="pan-col"><div class="pan-col-name">${PAN_NAME[kind]}</div>${status}${loginBtn}</div>`;
   }).join('');
   $('panColumns').querySelectorAll('button[data-qr]').forEach(b =>
     b.onclick = () => startQrLogin(b.dataset.qr));
   $('panColumns').querySelectorAll('button[data-login]').forEach(b =>
     b.onclick = openXunleiLogin);
+  $('panColumns').querySelectorAll('button[data-paste]').forEach(b =>
+    b.onclick = () => {
+      $('accountForm').classList.remove('hidden');
+      $('accKind').value = b.dataset.paste;
+      renderCredFields();
+      $('accountForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
   // 账号卡片
   const list = $('accountList');
   if (!accounts.length) {
@@ -719,10 +749,10 @@ function refreshAccountsView() {
 function renderCredFields() {
   const kind = $('accKind').value;
   const defs = CRED_FIELDS[kind] || [];
-  $('credFields').innerHTML = defs.map(([key, label]) => `
+  $('credFields').innerHTML = defs.map(([key, label, type]) => `
     <div class="field">
       <label for="f_${key}">${esc(label)}</label>
-      <input id="f_${key}" data-key="${key}" type="text" autocomplete="off" class="input">
+      <input id="f_${key}" data-key="${key}" type="${type || 'text'}" autocomplete="off" class="input">
     </div>`).join('');
   $('credHint').textContent = CRED_HINT[kind] || '';
   // 粘贴自动识别提示：夸克/UC 检查 __pus/__puus，迅雷从 Cookie 串提取字段
@@ -753,6 +783,33 @@ function renderCredFields() {
       $('credHint').textContent = '未识别到 pan_token，请粘贴登录后的完整 Cookie 串或 Authorization 头。';
     }
   };
+  // 新四家粘贴识别提示（与后端各家 LoginPaste 同判据，只提示不改值，
+  // 保存时后端再规范化一遍）
+  const pasteChecks = {
+    Pan115: ['f_pan115Cookie', v => {
+      const has = k => new RegExp(k + '\\s*=\\s*[^;\\s]+', 'i').test(v);
+      return has('UID') && has('CID') && has('SEID')
+        ? '已识别 115 登录 Cookie（UID/CID/SEID 齐全）。'
+        : '未识别全 UID/CID/SEID，请确认复制的是 115.com 登录后的整串 Cookie。';
+    }],
+    Tianyi: ['f_tianyiCookie', v =>
+      /COOKIE_LOGIN_USER\s*=\s*[^;\s]+/.test(v) || /LOGIN_USER\s*=\s*[^;\s]+/.test(v)
+        ? '已识别天翼登录 Cookie（含 COOKIE_LOGIN_USER）。注意 Cookie 绑定登录 IP，须与 NAS 同出口。'
+        : '未识别到 COOKIE_LOGIN_USER，请确认复制的是 cloud.189.cn 登录后的整串 Cookie。'],
+    C139: ['f_c139Cookie', v =>
+      /authorization\s*=\s*[^;\s]+/i.test(v) || /auth_token\s*=\s*[^;\s]+/i.test(v)
+        ? '已识别移动云盘登录 Cookie（含 authorization）。'
+        : '未识别到 authorization，请确认复制的是 yun.139.com 登录后的整串 Cookie。'],
+    PikPak: ['f_pikpakRefreshToken', v =>
+      v.trim().length >= 16
+        ? '已填写 refresh_token，保存时自动识别（网页令牌/打包串均可）。'
+        : 'refresh_token 太短，请确认复制完整；或改用上方账号密码登录。'],
+  };
+  const pc = pasteChecks[kind];
+  if (pc && $(pc[0])) $(pc[0]).oninput = () => {
+    const v = $(pc[0]).value;
+    $('credHint').textContent = v.trim() ? pc[1](v) : CRED_HINT[kind];
+  };
 }
 
 /* 迅雷粘贴识别（与后端 LoginPasteParser 同规则） */
@@ -781,6 +838,25 @@ $('saveAccountBtn').onclick = async () => {
   const body = { kind: $('accKind').value, label: $('accLabel').value };
   $('credFields').querySelectorAll('input[data-key]').forEach(i => body[i.dataset.key] = i.value.trim());
   try {
+    // PikPak 填了账号+密码走账密登录端点（密码不落盘）；
+    // 只填 refresh_token 走普通保存（后端粘贴识别）。
+    if (body.kind === 'PikPak' && body.pikpakAccount && body.pikpakPassword) {
+      const res = await post('login/pikpak/password',
+        { account: body.pikpakAccount, password: body.pikpakPassword });
+      if ($('f_pikpakPassword')) $('f_pikpakPassword').value = '';
+      if (!res || res.ok === false) {
+        island((res && res.error) || 'PikPak 登录失败', 'error');
+        return;
+      }
+      $('accountForm').classList.add('hidden');
+      $('accLabel').value = '';
+      $('credFields').querySelectorAll('input').forEach(i => i.value = '');
+      island(res.message || 'PikPak 登录成功', 'success');
+      await refreshAll();
+      return;
+    }
+    delete body.pikpakAccount;
+    delete body.pikpakPassword;
     const saved = await post('accounts', body);
     if (saved && saved.warning) island(saved.warning, 'error');
     $('accountForm').classList.add('hidden');
@@ -793,9 +869,9 @@ $('saveAccountBtn').onclick = async () => {
 
 /* ── 解析 ── */
 async function parseShare() {
-  // 上游 v2.5.0 百度链接明确提示（本版支持夸克 / UC / 阿里云盘 / 迅雷云盘）
+  // 上游 v2.5.0 百度链接明确提示（本版支持八家网盘）
   if (/pan\.baidu\.com/i.test($('shareText').value)) {
-    island('暂不支持百度网盘，目前支持夸克 / UC / 阿里云盘 / 迅雷云盘', 'error');
+    island('暂不支持百度网盘，目前支持夸克 / UC / 阿里云盘 / 迅雷云盘 / 移动云盘 / 115网盘 / 天翼云盘 / PikPak', 'error');
     return;
   }
   if (!accounts.length) { island('请先在「登录」页添加账号', 'error'); return; }
@@ -2266,6 +2342,10 @@ async function loadSettings() {
     $('setUcConcurrency').value = s.ucConcurrency;
     $('setAliyunConcurrency').value = s.aliyunConcurrency;
     $('setXunleiConcurrency').value = s.xunleiConcurrency;
+    $('setC139Concurrency').value = s.c139Concurrency ?? 64;
+    $('setPan115Concurrency').value = s.pan115Concurrency ?? 2048;
+    $('setTianyiConcurrency').value = s.tianyiConcurrency ?? 32;
+    $('setPikPakConcurrency').value = s.pikpakConcurrency ?? 64;
     $('setAutoResume').checked = !!s.autoResume;
     $('setCompletionNotify').value = s.completionNotify || 'island';
     const hasVerify = Object.prototype.hasOwnProperty.call(s, 'verifyHashOnComplete');
@@ -2300,6 +2380,10 @@ $('saveSettingsBtn').onclick = async () => {
     ucConcurrency: num('setUcConcurrency'),
     aliyunConcurrency: num('setAliyunConcurrency'),
     xunleiConcurrency: num('setXunleiConcurrency'),
+    c139Concurrency: num('setC139Concurrency'),
+    pan115Concurrency: num('setPan115Concurrency'),
+    tianyiConcurrency: num('setTianyiConcurrency'),
+    pikpakConcurrency: num('setPikPakConcurrency'),
     autoResume: $('setAutoResume').checked,
     completionNotify: $('setCompletionNotify').value,
     // 校验开关仅在后端已支持（GET 返回该字段）时回传，避免旧后端拒绝未知字段
@@ -2547,7 +2631,7 @@ $('backupExportBtn').onclick = async () => {
   try {
     if (DEMO) {
       const blob = new Blob([JSON.stringify(
-        { demo: true, app: 'gezi-downloader', version: '0.0.12' }, null, 2)],
+        { demo: true, app: 'gezi-downloader', version: '0.0.13' }, null, 2)],
         { type: 'application/octet-stream' });
       downloadBlob(blob, 'gezi-backup-demo.bak');
       $('backupHint').textContent = '演示模式：已生成模拟备份文件';

@@ -316,12 +316,16 @@
           <input id="setGlobalConcurrency" class="input set-control" type="number" min="0" max="16384">
         </div>
         <div class="set-row">
-          <div class="set-label">各网盘并发上限<span>夸克 / UC / 阿里 / 迅雷</span></div>
+          <div class="set-label">各网盘并发上限<span>夸克 / UC / 阿里 / 迅雷 / 移动云盘 / 115 / 天翼 / PikPak（115 单链再受直链上限封顶）</span></div>
           <div class="set-control pan-conc">
             <label>夸克<input id="setQuarkConcurrency" class="input" type="number" min="1" max="4096"></label>
             <label>UC<input id="setUcConcurrency" class="input" type="number" min="1" max="4096"></label>
             <label>阿里<input id="setAliyunConcurrency" class="input" type="number" min="1" max="4096"></label>
             <label>迅雷<input id="setXunleiConcurrency" class="input" type="number" min="1" max="4096"></label>
+            <label>移动云盘<input id="setC139Concurrency" class="input" type="number" min="1" max="4096"></label>
+            <label>115<input id="setPan115Concurrency" class="input" type="number" min="1" max="4096"></label>
+            <label>天翼<input id="setTianyiConcurrency" class="input" type="number" min="1" max="4096"></label>
+            <label>PikPak<input id="setPikPakConcurrency" class="input" type="number" min="1" max="4096"></label>
           </div>
         </div>
         <div class="set-row">
@@ -485,10 +489,10 @@
     <section class="view hidden" id="view-accounts">
       <div class="view-head">
         <h1>登录</h1>
-        <p class="view-sub">四家可同时登录。凭证只加密存在 NAS 本地，不外传。</p>
+        <p class="view-sub">八家可同时登录。凭证只加密存在 NAS 本地，不外传。</p>
       </div>
 
-      <!-- 网盘账号卡：四列平铺 + 竖线分隔（原版 PanCard） -->
+      <!-- 网盘账号卡：八家四列两行平铺 + 竖线分隔（原版 PanCard） -->
       <div class="card settings-card">
         <div class="card-head">
           <h2 class="settings-title">
@@ -515,6 +519,10 @@
               <option value="Uc">UC 网盘</option>
               <option value="Aliyun">阿里云盘</option>
               <option value="Xunlei">迅雷云盘</option>
+              <option value="C139">移动云盘</option>
+              <option value="Pan115">115网盘</option>
+              <option value="Tianyi">天翼云盘</option>
+              <option value="PikPak">PikPak</option>
             </select>
           </div>
           <div class="field">
@@ -547,7 +555,7 @@
         <img src="logo.png" alt="" class="about-logo">
         <div>
           <div class="about-name">鸽子下载 <span class="version-badge about-version">v?</span></div>
-          <div class="about-slogan">夸克 · UC · 阿里云盘 · 迅雷云盘 —— 一个界面全搞定</div>
+          <div class="about-slogan">夸克 · UC · 阿里云盘 · 迅雷云盘 · 移动云盘 · 115网盘 · 天翼云盘 · PikPak —— 一个界面全搞定</div>
           <div class="about-meta">飞牛 fnOS 版 · 免转存直链下载到 NAS</div>
         </div>
       </div>
@@ -573,7 +581,8 @@
       <div class="card settings-card">
         <h2 class="settings-title">使用教程</h2>
         <ol class="about-list">
-          <li>在「登录」页添加网盘账号（夸克 / UC / 阿里云盘可扫码登录，迅雷可短信或账号密码登录）。</li>
+          <li>在「登录」页添加网盘账号（夸克 / UC / 阿里云盘可扫码登录，迅雷可短信或账号密码登录，PikPak 可账号密码登录，移动云盘 / 115 / 天翼在浏览器登录后粘贴 Cookie）。</li>
+          <li>八家网盘：夸克、UC、阿里云盘、迅雷云盘、移动云盘（yun.139.com）、115网盘、天翼云盘（cloud.189.cn，Cookie 绑定登录 IP，请在与 NAS 相同出口的网络下复制）、PikPak（境外服务，需在「设置 → 代理」配置可用代理）。</li>
           <li>在「下载」页粘贴分享链接，点「解析」，勾选文件后「下载选中」。</li>
           <li>在「任务」页查看进度，可暂停 / 继续 / 取消；服务重启后中断任务可续传。</li>
           <li>文件下载到 NAS 的 downloads 共享目录，可在文件管理里直接查看。</li>
@@ -627,7 +636,7 @@
       <h2>批量导入分享链接</h2>
       <button class="modal-close" id="closeBatchBtn" title="关闭">×</button>
     </div>
-    <p class="batch-desc">每行一个分享链接（可混排夸克 / UC / 阿里云盘 / 迅雷云盘，提取码写在链接后面即可），解析后按分享分组展示，勾选文件即可批量下载或获取直链。</p>
+    <p class="batch-desc">每行一个分享链接（可混排八家网盘：夸克 / UC / 阿里云盘 / 迅雷云盘 / 移动云盘 / 115网盘 / 天翼云盘 / PikPak，提取码写在链接后面即可），解析后按分享分组展示，勾选文件即可批量下载或获取直链。</p>
     <textarea id="batchText" class="input batch-text" rows="9" spellcheck="false"
       placeholder="https://pan.quark.cn/s/xxxx 提取码: abcd&#10;https://www.alipan.com/s/yyyy&#10;…"></textarea>
     <div class="batch-foot">

@@ -11,6 +11,10 @@ using GeZi.Providers.Aliyun;
 using GeZi.Providers.Quark;
 using GeZi.Providers.Uc;
 using GeZi.Providers.Xunlei;
+using GeZi.Providers.C139;
+using GeZi.Providers.Pan115;
+using GeZi.Providers.Tianyi;
+using GeZi.Providers.PikPak;
 
 namespace GeZi.Providers.Shared
 {
@@ -24,6 +28,9 @@ namespace GeZi.Providers.Shared
     /// 迅雷账号登录的 refresh_token 可自动续期 pan_token（轮换后经
     /// CredentialChanged 回写）；网页粘贴路线没有 refresh_token，
     /// 快照只带回原值，合并时不会产生变化。
+    /// 新四家：移动云盘/115/天翼都是 Cookie 轮换合并（天翼约 13 分钟
+    /// 一轮，不回写登录态很快失效）；PikPak 是 refresh_token 打包串
+    /// 轮换 + 设备指纹。
     /// </summary>
     public static class CredentialSnapshot
     {
@@ -53,6 +60,18 @@ namespace GeZi.Providers.Shared
                         CaptchaToken = xunlei.CaptchaToken,
                         DeviceId = xunlei.DeviceId,
                     };
+                case C139Client c139:
+                    return new PanCredential { C139Cookie = c139.CookieStr ?? "" };
+                case Pan115Client pan115:
+                    return new PanCredential { Pan115Cookie = pan115.CookieStr ?? "" };
+                case TianyiClient tianyi:
+                    return new PanCredential { TianyiCookie = tianyi.CookieStr ?? "" };
+                case PikPakClient pikpak:
+                    return new PanCredential
+                    {
+                        PikPakRefreshToken = pikpak.CurrentRefreshToken ?? "",
+                        PikPakDeviceId = pikpak.DeviceId ?? "",
+                    };
                 default:
                     return null;
             }
@@ -80,6 +99,18 @@ namespace GeZi.Providers.Shared
                 case XunleiClient xunlei:
                     xunlei.CredentialChanged += onChanged;
                     return () => xunlei.CredentialChanged -= onChanged;
+                case C139Client c139:
+                    c139.CredentialChanged += onChanged;
+                    return () => c139.CredentialChanged -= onChanged;
+                case Pan115Client pan115:
+                    pan115.CredentialChanged += onChanged;
+                    return () => pan115.CredentialChanged -= onChanged;
+                case TianyiClient tianyi:
+                    tianyi.CredentialChanged += onChanged;
+                    return () => tianyi.CredentialChanged -= onChanged;
+                case PikPakClient pikpak:
+                    pikpak.CredentialChanged += onChanged;
+                    return () => pikpak.CredentialChanged -= onChanged;
                 default:
                     return () => { };
             }

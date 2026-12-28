@@ -127,12 +127,16 @@ namespace GeZi.DownloadEngine.Planning
                 case PanKind.Uc: return ThreadsUc;
                 case PanKind.Aliyun: return ThreadsAliyun;
                 case PanKind.Xunlei: return ThreadsXunlei;
-                default: return ThreadsQuark;
+                case PanKind.Quark: return ThreadsQuark;
+                // 新四家没有 per-pan 覆盖字段：返回 0 走 DefaultThreadsFor，
+                // 不能回落夸克覆盖值（天翼 32 会被夸克 512 顶掉）。
+                default: return 0;
             }
         }
 
         /// <summary>
-        /// 某网盘的**默认**并发（不看 per-pan 覆盖）：夸克 512 / UC 256 / 阿里 64 / 迅雷 16。
+        /// 某网盘的**默认**并发（不看 per-pan 覆盖）：夸克 512 / UC 256 / 阿里 64 / 迅雷 16 /
+        /// 移动云盘 64 / 115 2048（上游）/ 天翼 32（上游）/ PikPak 64。
         /// <para>
         /// 依据是各家服务端实测拐点：夸克按连接限速、加连接线性有效；UC 单 IP 7~8 MB/s，
         /// 超 256 掉速；阿里单 IP 约 2.5~2.7 MB/s；迅雷单 IP 封 16 条，再多 503。
@@ -147,6 +151,10 @@ namespace GeZi.DownloadEngine.Planning
                 case PanKind.Uc: want = 256; break;
                 case PanKind.Aliyun: want = 64; break;
                 case PanKind.Xunlei: want = 16; break;
+                case PanKind.C139: want = 64; break;
+                case PanKind.Pan115: want = 2048; break;
+                case PanKind.Tianyi: want = 32; break;
+                case PanKind.PikPak: want = 64; break;
                 default: want = 512; break; // 夸克
             }
             int cap = MaxParallelFor();
@@ -187,6 +195,12 @@ namespace GeZi.DownloadEngine.Planning
                 case PanKind.Uc:
                     return 8L * 1024;
                 case PanKind.Aliyun:
+                    return 8L * 1024;
+                case PanKind.C139:
+                    return 8L * 1024;
+                case PanKind.Tianyi:
+                    return 8L * 1024;
+                case PanKind.PikPak:
                     return 8L * 1024;
                 case PanKind.Xunlei:
                     return 16L * 1024;

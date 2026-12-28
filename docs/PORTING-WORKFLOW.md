@@ -2,7 +2,7 @@
 
 > 对象：上游 `huaotem-bot/GeZi-downloader` v2.4.5（.NET Framework 4.8 + WPF，Windows 专用）
 > → 本仓库 fnOS 版（版本体系 **0.0.x 递增**，与上游 2.4.x 独立；最新发行版 v0.0.2，内嵌登录为 0.0.3，本批工程加固为 **0.0.4**，`fpk/manifest`、`src/GeZi.Web/Program.cs` 的 `Version`、关于页三处对齐）。
-> 口径：夸克 / UC / 阿里云盘 / 迅雷云盘四家全部保留、功能尽量全部保留（形态可换为 Web/NAS 等价实现），个人自用、不上架应用中心。
+> 口径：八家网盘全部保留（夸克 / UC / 阿里云盘 / 迅雷云盘 / 移动云盘 / 115网盘 / 天翼云盘 / PikPak，0.0.13 起）、功能尽量全部保留（形态可换为 Web/NAS 等价实现），个人自用、不上架应用中心。
 > 本文是**可执行的工作流**：每阶段给目标、产出、验收；踩坑一节全部来自本次真实移植；检查清单可直接复用到下一个 Windows 工具的 fnOS 移植。
 > 配套评估：`~/workspace/your_files/GeZi-飞牛套件完整移植评估.md`（仓库外）；上游源码快照在 `~/workspace/research/GeZi-downloader/`。
 >
@@ -140,7 +140,7 @@ lib/net48/                 # 固化 DLL；唯一 NuGet 依赖 Microsoft.Web.WebV
 |---|---|---|
 | `src/GeZi.Core/` | 模型、API 契约（`Api/PanProvider.cs`）、支撑类（`Support/` 下连接预算、限速、脱敏、路径等） | DPAPI→`SecretProtector.cs`；JSON 垫片 `Api/PanJson.cs` |
 | `src/GeZi.DownloadEngine/` | 调度/并发/落盘/续传（`Framework/`、`Resume/`、`Storage/`、`Transport/`、`Planning/`） | 传输层换 `SocketsHttpHandler`；`Storage/DiskMedia.cs` Linux 化；`Resume/FileResumeStore.cs` 必须真正启用（§10.3） |
-| `src/GeZi.Providers/` | 四网盘实现：`Quark/`、`Uc/`、`Aliyun/`、`Xunlei/`、`Qr/`（扫码登录）、`Shared/`（凭据快照、分享树展开等） | 每家一个子目录 + `PanProviderRegistry.cs` 注册；四家等价原则（§11） |
+| `src/GeZi.Providers/` | 八网盘实现：`Quark/`、`Uc/`、`Aliyun/`、`Xunlei/`、`C139/`、`Pan115/`、`Tianyi/`、`PikPak/`、`Qr/`（扫码登录）、`Shared/`（凭据快照、分享树展开等） | 每家一个子目录 + `PanProviderRegistry.cs` 注册；八家等价原则（§11） |
 | `src/GeZi.Application/` | 诊断包、直链导出、更新检查（`Diagnostics/`、`Export/`、`Updates/`） | 根命名空间保持 `GeZi.Services` 的历史约束在 Web 版已无 WPF 冲突，但改名要全仓同步，勿顺手改 |
 | `src/GeZi.Web/` | ASP.NET Core 宿主 + API + 静态前端 | `Program.cs`（路由/网关/鉴权）、`DownloadManager.cs` + `DownloadManager.Features.cs`、`GeZiState.cs`（持久化）、`GeZiSettings.cs`、`PersistedJob.cs`、`WebLog.cs`、`wwwroot/` |
 
@@ -562,7 +562,7 @@ fnOS 版不跟随上游版本号，采用 **0.0.x 递增**：每批功能升一�
 | 任务调度与功能 API | `src/GeZi.Web/DownloadManager.cs`、`DownloadManager.Features.cs` |
 | 账号/设置/任务持久化 | `src/GeZi.Web/GeZiState.cs`、`GeZiSettings.cs`、`PersistedJob.cs` |
 | 前端三件套 | `src/GeZi.Web/wwwroot/index.html`、`style.css`、`app.js` |
-| 四网盘端点与实测结论 | `src/GeZi.Providers/Quark/`、`Uc/UcConstants.cs`、`Aliyun/AliyunConstants.cs`、`Xunlei/XunleiConstants.cs` |
+| 八网盘端点与实测结论 | `src/GeZi.Providers/Quark/`、`Uc/UcConstants.cs`、`Aliyun/AliyunConstants.cs`、`Xunlei/XunleiConstants.cs`、`C139/C139Constants.cs`、`Pan115/Pan115Constants.cs`、`Tianyi/TianyiConstants.cs`、`PikPak/PikPakConstants.cs` |
 | 扫码登录 | `src/GeZi.Providers/Qr/LoginQrService.cs` |
 | 凭据合并/快照 | `src/GeZi.Providers/Shared/CredentialSnapshot.cs`、`PanCredential.MergeNonEmptyFrom`（`src/GeZi.Core/Api/PanProvider.cs` 一带） |
 | 下载引擎续传/落盘 | `src/GeZi.DownloadEngine/Resume/`、`Storage/DiskMedia.cs` |
@@ -591,8 +591,33 @@ fnOS 版不跟随上游版本号，采用 **0.0.x 递增**：每批功能升一�
 | 阿里静默续期、UC校验本地判据、口令UC形态、提取码错不判失效、百度链接提示 | 已移植；阿里/UC 未真机验证 |
 | 直链卡片列表/导出保存框/灵动岛停留公式/面包屑竞态/任务空状态/设置文案 | Web 等价已移植 |
 | 夸克512只跑256 | 核实与现有实现一致，不改 |
-| 新网盘 115/天翼/PikPak/139 | 未移植，单独立项逐家做（115 优先） |
+| 新网盘 115/天翼/PikPak/139 | 0.0.12 时未移植；0.0.13 已逐家移植并整合（见下） |
 | 托盘/边下边看/内存优化/磁盘缓存滑块/更新包下载 | Windows 专属，不做（Web 有预览/应用中心更新等价） |
 | 账号库LiteDB/账号互相污染UI编排 | fnOS 自有状态体系，部分等价；污染类问题后续观察 |
 
 基线更新：上游基线自此为 v2.5.0；下次跟进 diff v2.5.0..新版。
+
+### fnOS 0.0.13（2026-12-28）：八网盘整合
+
+上游 v2.5.0 的四家新网盘（移动云盘 C139=4 / 115 Pan115=5 / 天翼 Tianyi=6 /
+PikPak=7，枚举数值与上游一致）并行移植后整合进共享层与 Web 前端：
+
+| 网盘 | 登录方式（fnOS 无内嵌 WebView 的等价路线） | 下载头口径 | 并发默认 |
+|---|---|---|---|
+| 移动云盘 | 粘贴 Cookie 自动识别（yun.139.com，含 authorization） | 禁 Cookie/Authorization，PC UA + Referer/Origin | 64（保守，未实测） |
+| 115网盘 | 粘贴 Cookie 自动识别（115.com，含 UID/CID/SEID） | 必须带 Cookie（GuestCookie 优先）+ 115Browser UA；单链并发按直链 c 参数封顶 | 2048（上游） |
+| 天翼云盘 | 粘贴 Cookie 自动识别（cloud.189.cn，含 COOKIE_LOGIN_USER，绑定登录 IP，须与 NAS 同出口复制） | 不带 Cookie | 32（上游） |
+| PikPak | 账号密码纯协议登录（密码不保存）或粘贴 refresh_token；境外服务，代理为 none 时 UI 提示 | 只带安卓 UA，禁 Cookie/Authorization/Referer/Origin | 64（保守，未实测） |
+
+整合要点：`PanKind`/`PanCredential`（C139Cookie/Pan115Cookie/TianyiCookie/
+PikPakRefreshToken/PikPakDeviceId，Clone/Merge/HasAny）/注册表/凭据快照
+（四家轮换回写，天翼约 13 分钟一轮、PikPak refresh_token 轮换是关键）/
+`PanUrlParser`（天翼分支在通用 code= 提取码正则之前委托）/客户端档案/
+下载头注入与 115 并发封顶/连接预算 PanCount=8/设置页八项并发/账号存储与
+加密备份字段/任务持久化 kind 按名兼容。`GuestCookie`/`MaxConnections`
+按上游加进 Core `DownloadLink`（删 115 子类）。登录页八家卡片（四列两行）、
+账号选择/我的网盘/直链导出/批量导入对八家可用。
+
+验证状态：SelfTest 全绿（含四家新增与整合回归）；真机 Release 构建与
+临时端口冒烟通过。🟡 未验证：四家真实账号登录/取链/下载全链路
+（无 115/天翼/PikPak/139 测试账号），PikPak/139 并发默认值待实测校准。

@@ -15,8 +15,9 @@ namespace GeZi.Web;
 /// 不发任何网络请求（「粘贴即识别」与批量解析共用）。
 ///
 /// 识别规则：
-/// ① https?:// 链接，以及裸域名形态（pan.quark.cn/s/...、drive.uc.cn/s/...、
-///    www.alipan.com/s/...、pan.xunlei.com/s/... 等四家）；
+/// ① https?:// 链接，以及裸域名形态（八家：pan.quark.cn/s/...、drive.uc.cn/s/...、
+///    www.alipan.com/s/...、pan.xunlei.com/s/...、yun.139.com/w/i/...、
+///    115.com/s/...、cloud.189.cn/...、mypikpak.com/s/...）；
 /// ② 提取码优先取 URL 参数（?pwd= 等，PanUrlParser 已处理），
 ///    否则在「该链接结束 → 下一链接开始」之间的文案里找
 ///    提取码/密码/访问码/分享码/口令 等关键词后的值，关联到该链接；
@@ -33,9 +34,13 @@ public static class ShareTextSplitter
         @"https?://[^\s""'<>，。；、）】\u3000-\u9fff\uff00-\uffef]+",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    // 裸域名形态：四家域名 + 路径（必须带 /s/ 才算分享，避免把普通域名当链接）
+    // 裸域名形态：八家域名 + 分享路径（/s/ 为主；天翼是 /t/ 或 ?code=、
+    // 移动云盘是 /w/i/、115 口令形式 /sw…-{pwd}/，避免把普通域名当链接）
     private static readonly Regex BareUrl = new Regex(
-        @"(?:[\w-]+\.)*(?:quark\.cn|uc\.cn|aliyundrive\.com|alipan\.com|xunlei\.com)/s/[^\s""'<>，。；、）】\u3000-\u9fff\uff00-\uffef]*",
+        @"(?:(?:[\w-]+\.)*(?:quark\.cn|uc\.cn|aliyundrive\.com|alipan\.com|xunlei\.com|115\.com|115cdn\.com|115rc\.com|anxia\.com|mypikpak\.com)/s/[^\s""'<>，。；、）】\u3000-\u9fff\uff00-\uffef]*"
+        + @"|(?:[\w-]+\.)*189\.cn(?:/t/[^\s""'<>，。；、）】\u3000-\u9fff\uff00-\uffef]*|/[^\s""'<>，。；、）】\u3000-\u9fff\uff00-\uffef]*\?code=[^\s""'<>，。；、）】\u3000-\u9fff\uff00-\uffef]*)"
+        + @"|(?:[\w-]+\.)*139\.com/[^\s""'<>，。；、）】\u3000-\u9fff\uff00-\uffef]*/w/i/[^\s""'<>，。；、）】\u3000-\u9fff\uff00-\uffef]*"
+        + @"|(?:[\w-]+\.)*(?:115\.com|115cdn\.com|115rc\.com|anxia\.com)/sw[A-Za-z0-9]{8,}-[A-Za-z0-9]{4,8}/?)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // 链接后文案里的提取码（与 PanUrlParser 同款关键词；负向后顾防误伤 shareId）

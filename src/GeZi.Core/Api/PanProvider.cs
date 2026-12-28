@@ -33,6 +33,14 @@ namespace GeZi.Core.Api
         Aliyun = 2,
         /// <summary>迅雷云盘（pan.xunlei.com）。</summary>
         Xunlei = 3,
+        /// <summary>移动云盘（yun.139.com）。数值与上游一致，任务持久化按名存、续传按 int 存。</summary>
+        C139 = 4,
+        /// <summary>115 网盘（115.com / 115cdn.com）。</summary>
+        Pan115 = 5,
+        /// <summary>天翼云盘（cloud.189.cn）。</summary>
+        Tianyi = 6,
+        /// <summary>PikPak（mypikpak.com，境外服务需代理）。</summary>
+        PikPak = 7,
     }
 
     /// <summary>

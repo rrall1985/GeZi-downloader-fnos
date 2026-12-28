@@ -17,6 +17,7 @@ using System.Net;
 using System.Net.Http;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using GeZi.Core.Api;
@@ -27,9 +28,12 @@ namespace GeZi.Services
 {
     /// <summary>
     /// 查 GitHub Releases 的「最新发布」。
-    /// Release 天然带 tag_name（版本号）、body（更新说明）、html_url（下载页），
-    /// 不依赖夸克登录态、不写用户网盘。GitHub API 对没有 User-Agent 的请求直接 403。
-    /// 国内访问 api.github.com 偶发不通，10 秒超时足够区分"慢"和"不通"；
+    /// 🚨 0.0.13：api.github.com 未认证限流（60 次/小时/IP，共享出口
+    /// 很容易被别人耗尽）会在真机上反复 403。改走不吃 API 配额的
+    /// github.com 网页端点：① releases/latest 重定向 Location 解析 tag
+    /// （语义与 API latest 一致，跳过预发布）；② releases.atom 解析
+    /// 首条；③ 两者都失败才回退 API。版本比较逻辑不变。
+    /// 国内访问 GitHub 偶发不通，整体 10 秒超时足够区分"慢"和"不通"；
     /// 代理走设置页的 NetworkOptions（与下载同一套显式代理配置）。
     /// fnOS 版查 rrall1985/GeZi-downloader-fnos（构造参数注入仓库）。
     /// </summary>
@@ -70,41 +74,199 @@ namespace GeZi.Services
             return release;
         }
 
+        /// <summary>releases/latest 网页端点（302 到 /releases/tag/{tag}，不吃 API 配额）。</summary>
+        public string LatestPageUrl =>
+            "https://github.com/" + RepoOwner + "/" + RepoName + "/releases/latest";
+
+        /// <summary>releases.atom 订阅端点（不吃 API 配额）。</summary>
+        public string ReleasesAtomUrl =>
+            "https://github.com/" + RepoOwner + "/" + RepoName + "/releases.atom";
+
+        private bool HasApiOverride =>
+            Environment.GetEnvironmentVariable("GEZI_UPDATE_API_URL") is string o
+            && !string.IsNullOrWhiteSpace(o);
+
         /// <summary>查最新发布并带中文失败原因（手动检查更新时展示）。</summary>
         public async Task<(GitHubRelease Release, string Error)> FindLatestWithErrorAsync(
             CancellationToken ct = default(CancellationToken))
         {
-            string json;
-            try
+            // 整体 10 秒截止：三级回退共享同一预算，不叠成 30 秒
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                json = await GetStringAsync(LatestApiUrl, ct).ConfigureAwait(false);
+                deadline.CancelAfter(_timeout);
+                var token = deadline.Token;
+                string lastError = "";
+                try
+                {
+                    if (!HasApiOverride)
+                    {
+                        // ① 重定向 Location（不跟随，只读 Location）
+                        try
+                        {
+                            var rel = await FindViaRedirectAsync(token)
+                                .ConfigureAwait(false);
+                            if (rel != null) return (rel, "");
+                            lastError = "GitHub 未返回最新发布信息（可能尚无正式发行版）";
+                        }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception ex) { lastError = ex.Message; }
+
+                        // ② releases.atom
+                        try
+                        {
+                            string atom = await GetStringAsync(
+                                ReleasesAtomUrl, token, "application/atom+xml")
+                                .ConfigureAwait(false);
+                            var rel = ParseAtom(atom);
+                            if (rel != null) return (rel, "");
+                            lastError = "无法解析 GitHub 返回的最新发布信息";
+                        }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception ex) { lastError = ex.Message; }
+                    }
+
+                    // ③ 回退 API（或 GEZI_UPDATE_API_URL 覆盖时只走这里）
+                    string json = await GetStringAsync(LatestApiUrl, token)
+                        .ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(json))
+                        return (null, "GitHub 未返回最新发布信息（可能尚无正式发行版）");
+                    var release = Parse(json);
+                    if (release == null)
+                        return (null, "无法解析 GitHub 返回的最新发布信息");
+                    return (release, "");
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    return (null, "检查更新超时（10 秒），请检查网络或在设置中配置代理后重试");
+                }
+                catch (HttpRequestException ex)
+                {
+                    return (null, "无法连接 GitHub 检查更新：" + ex.Message
+                        + "（可检查网络，或在设置中配置代理后重试）");
+                }
+                catch (Exception ex)
+                {
+                    return (null, "检查更新失败："
+                        + (string.IsNullOrEmpty(lastError) ? ex.Message : lastError));
+                }
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        }
+
+        /// <summary>
+        /// GET releases/latest 且不跟随重定向，从 Location 解析 tag。
+        /// 拿不到 Location / tag 不认识时返回 null（调用方回退 atom/API）。
+        /// </summary>
+        private async Task<GitHubRelease> FindViaRedirectAsync(CancellationToken ct)
+        {
+            var handler = new SocketsHttpHandler
             {
-                return (null, "检查更新超时（10 秒），请检查网络或在设置中配置代理后重试");
-            }
-            catch (HttpRequestException ex)
+                AutomaticDecompression = DecompressionMethods.All,
+                ConnectTimeout = _timeout,
+                AllowAutoRedirect = false,
+            };
+            NetworkOptions.ApplyTo(handler);
+            using (handler)
+            using (var client = new HttpClient(handler, disposeHandler: false))
             {
-                return (null, "无法连接 GitHub 检查更新：" + ex.Message
-                    + "（可检查网络，或在设置中配置代理后重试）");
+                client.Timeout = Timeout.InfiniteTimeSpan;
+                using (var request = new HttpRequestMessage(HttpMethod.Get, LatestPageUrl))
+                {
+                    request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+                    using (var resp = await client.SendAsync(request,
+                        HttpCompletionOption.ResponseHeadersRead, ct)
+                        .ConfigureAwait(false))
+                    {
+                        int code = (int)resp.StatusCode;
+                        if (code < 300 || code >= 400)
+                            throw new HttpRequestException(
+                                "GitHub 发行版页面返回 HTTP " + code);
+                        string location = resp.Headers.Location?.ToString() ?? "";
+                        string tag = ParseTagFromRedirectLocation(location);
+                        if (tag == null)
+                            return null;
+                        string htmlUrl = location.StartsWith("http",
+                                StringComparison.OrdinalIgnoreCase)
+                            ? location
+                            : "https://github.com" + location;
+                        return BuildReleaseFromTag(tag, htmlUrl);
+                    }
+                }
             }
-            catch (Exception ex)
+        }
+
+        /// <summary>从重定向 Location 里解析 tag（/releases/tag/{tag}）。</summary>
+        internal static string ParseTagFromRedirectLocation(string location)
+        {
+            if (string.IsNullOrWhiteSpace(location))
+                return null;
+            var m = Regex.Match(location, @"/releases/tag/([^/?#\s]+)");
+            if (!m.Success)
+                return null;
+            string tag = Uri.UnescapeDataString(m.Groups[1].Value).Trim();
+            return tag.Length == 0 ? null : tag;
+        }
+
+        /// <summary>由 tag 构建发布信息（重定向/atom 路线没有 assets/body）。</summary>
+        internal static GitHubRelease BuildReleaseFromTag(string tag, string htmlUrl)
+        {
+            if (!UpdateVersion.TryParse(tag, out var v) || v == null)
+                return null;
+            return new GitHubRelease
             {
-                return (null, "检查更新失败：" + ex.Message);
+                TagName = tag,
+                Title = tag,
+                Body = "",
+                HtmlUrl = htmlUrl ?? "",
+                Version = v,
+            };
+        }
+
+        /// <summary>
+        /// 解析 releases.atom 首条 entry：tag 取 link href 的
+        /// /releases/tag/{tag}，标题取 title，时间取 updated。
+        /// </summary>
+        internal static GitHubRelease ParseAtom(string atom)
+        {
+            if (string.IsNullOrWhiteSpace(atom))
+                return null;
+            var entry = Regex.Match(atom, @"<entry>(.*?)</entry>",
+                RegexOptions.Singleline);
+            if (!entry.Success)
+                return null;
+            string body = entry.Groups[1].Value;
+            var link = Regex.Match(body,
+                @"<link[^>]*href=""([^""]*/releases/tag/[^""]+)""");
+            if (!link.Success)
+                return null;
+            string htmlUrl = System.Net.WebUtility.HtmlDecode(link.Groups[1].Value);
+            string tag = ParseTagFromRedirectLocation(htmlUrl);
+            var rel = BuildReleaseFromTag(tag, htmlUrl);
+            if (rel == null)
+                return null;
+            var title = Regex.Match(body, @"<title>(.*?)</title>",
+                RegexOptions.Singleline);
+            if (title.Success)
+            {
+                string t = System.Net.WebUtility.HtmlDecode(
+                    Regex.Replace(title.Groups[1].Value, "<[^>]+>", "")).Trim();
+                if (t.Length > 0)
+                    rel.Title = t;
             }
-            if (string.IsNullOrEmpty(json))
-                return (null, "GitHub 未返回最新发布信息（可能尚无正式发行版）");
-            var release = Parse(json);
-            if (release == null)
-                return (null, "无法解析 GitHub 返回的最新发布信息");
-            return (release, "");
+            var updated = Regex.Match(body, @"<updated>([^<]+)</updated>");
+            if (updated.Success
+                && DateTime.TryParse(updated.Groups[1].Value,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out var pub))
+                rel.PublishedAt = pub;
+            return rel;
         }
 
         /// <summary>
         /// GET 一个 URL 并返回响应体。走设置页代理（NetworkOptions），
         /// 10 秒超时；HTTP 非 2xx 抛 HttpRequestException 带状态码。
         /// </summary>
-        private async Task<string> GetStringAsync(string url, CancellationToken ct)
+        private async Task<string> GetStringAsync(string url, CancellationToken ct,
+            string accept = "application/vnd.github+json")
         {
             var handler = new SocketsHttpHandler
             {
@@ -114,16 +276,15 @@ namespace GeZi.Services
             NetworkOptions.ApplyTo(handler);
             using (handler)
             using (var client = new HttpClient(handler, disposeHandler: false))
-            using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                timeoutCts.CancelAfter(_timeout);
+                // 超时由调用方的整体 deadline token 控制（10 秒）
                 client.Timeout = Timeout.InfiniteTimeSpan;
                 using (var request = new HttpRequestMessage(HttpMethod.Get, url))
                 {
                     request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-                    request.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+                    request.Headers.TryAddWithoutValidation("Accept", accept);
                     using (var resp = await client.SendAsync(request,
-                        HttpCompletionOption.ResponseContentRead, timeoutCts.Token)
+                        HttpCompletionOption.ResponseContentRead, ct)
                         .ConfigureAwait(false))
                     {
                         if (!resp.IsSuccessStatusCode)
@@ -134,7 +295,7 @@ namespace GeZi.Services
                             throw new HttpRequestException(
                                 "GitHub 接口返回 HTTP " + code + hint);
                         }
-                        return await resp.Content.ReadAsStringAsync(timeoutCts.Token)
+                        return await resp.Content.ReadAsStringAsync(ct)
                             .ConfigureAwait(false);
                     }
                 }

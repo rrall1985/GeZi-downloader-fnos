@@ -21,6 +21,10 @@ using GeZi.Providers.Aliyun;
 using GeZi.Providers.Quark;
 using GeZi.Providers.Uc;
 using GeZi.Providers.Xunlei;
+using GeZi.Providers.C139;
+using GeZi.Providers.Pan115;
+using GeZi.Providers.Tianyi;
+using GeZi.Providers.PikPak;
 using GeZi.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -191,7 +195,7 @@ provider.Mappings[".js"] = "application/javascript; charset=utf-8";
 app.UseDefaultFiles(new DefaultFilesOptions { DefaultFileNames = { "index.html" } });
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = provider });
 
-string Version = "0.0.12";
+string Version = "0.0.13";
 
 app.MapGet("/api/status", (HttpContext ctx, GeZiState state, DownloadManager mgr) => Results.Ok(new
 {
@@ -250,6 +254,11 @@ app.MapPost("/api/accounts", async (HttpContext ctx, GeZiState state) =>
         XunleiRefreshToken = GetStr(root, "xunleiRefreshToken"),
         CaptchaToken = GetStr(root, "captchaToken"),
         DeviceId = GetStr(root, "deviceId"),
+        C139Cookie = GetStr(root, "c139Cookie"),
+        Pan115Cookie = GetStr(root, "pan115Cookie"),
+        TianyiCookie = GetStr(root, "tianyiCookie"),
+        PikPakRefreshToken = GetStr(root, "pikpakRefreshToken"),
+        PikPakDeviceId = GetStr(root, "pikpakDeviceId"),
     };
     string warning = "";
     if (kind == PanKind.Xunlei && !string.IsNullOrWhiteSpace(cred.PanToken))
@@ -270,6 +279,37 @@ app.MapPost("/api/accounts", async (HttpContext ctx, GeZiState state) =>
         warning = LoginPasteParser.CheckQuarkUcCookie(cred.UcCookie, "UC 网盘").Warning;
     if (kind == PanKind.Quark && !string.IsNullOrWhiteSpace(cred.QuarkCookie))
         warning = LoginPasteParser.CheckQuarkUcCookie(cred.QuarkCookie, "夸克网盘").Warning;
+    if (kind == PanKind.Pan115 && !string.IsNullOrWhiteSpace(cred.Pan115Cookie))
+    {
+        var paste = Pan115LoginPaste.Parse(cred.Pan115Cookie);
+        if (paste.Cookie.Length > 0) cred.Pan115Cookie = paste.Cookie;
+        warning = paste.Warning;
+    }
+    if (kind == PanKind.Tianyi && !string.IsNullOrWhiteSpace(cred.TianyiCookie))
+    {
+        var paste = TianyiLoginPaste.Parse(cred.TianyiCookie);
+        if (paste.Cookie.Length > 0) cred.TianyiCookie = paste.Cookie;
+        warning = paste.Warning;
+    }
+    if (kind == PanKind.C139 && !string.IsNullOrWhiteSpace(cred.C139Cookie))
+    {
+        var paste = C139LoginPaste.Parse(cred.C139Cookie);
+        if (paste.Cookie.Length > 0) cred.C139Cookie = paste.Cookie;
+        warning = paste.Warning;
+    }
+    if (kind == PanKind.PikPak && !string.IsNullOrWhiteSpace(cred.PikPakRefreshToken))
+    {
+        var paste = PikPakPasteParser.Parse(cred.PikPakRefreshToken);
+        if (paste.PackedCredential.Length > 0)
+            cred.PikPakRefreshToken = paste.PackedCredential;
+        if (string.IsNullOrEmpty(cred.PikPakDeviceId) && paste.DeviceId.Length > 0)
+            cred.PikPakDeviceId = paste.DeviceId;
+        warning = paste.Warning;
+        if (string.Equals(state.GetSettings().ProxyMode, "none",
+                StringComparison.OrdinalIgnoreCase))
+            warning = (warning.Length > 0 ? warning + " " : "")
+                + PikPakConstants.ProxyHint;
+    }
     if (!cred.HasAny)
         throw new ArgumentException("请至少填写一项登录凭据");
     var rec = state.UpsertAccount(kind, id, label, cred);
@@ -497,6 +537,10 @@ app.MapPut("/api/settings", async (HttpContext ctx, GeZiState state, DownloadMan
             UcConcurrency = GetInt(root, "ucConcurrency", cur.UcConcurrency),
             AliyunConcurrency = GetInt(root, "aliyunConcurrency", cur.AliyunConcurrency),
             XunleiConcurrency = GetInt(root, "xunleiConcurrency", cur.XunleiConcurrency),
+            C139Concurrency = GetInt(root, "c139Concurrency", cur.C139Concurrency),
+            Pan115Concurrency = GetInt(root, "pan115Concurrency", cur.Pan115Concurrency),
+            TianyiConcurrency = GetInt(root, "tianyiConcurrency", cur.TianyiConcurrency),
+            PikPakConcurrency = GetInt(root, "pikpakConcurrency", cur.PikPakConcurrency),
             ProxyMode = GetStr(root, "proxyMode"),
             ProxyHost = GetStr(root, "proxyHost"),
             ProxyPort = GetInt(root, "proxyPort", 0),
@@ -830,6 +874,19 @@ app.MapPost("/api/qr/start", async (HttpContext ctx) =>
             ok = false,
             error = "迅雷不支持扫码登录，请用手机号短信或账号密码登录",
         });
+    if (kind is PanKind.C139 or PanKind.Pan115 or PanKind.Tianyi)
+        return Results.BadRequest(new
+        {
+            ok = false,
+            error = PanUrlParser.DisplayNameOf(kind)
+                + "不支持扫码登录，请在浏览器登录后粘贴 Cookie 登录",
+        });
+    if (kind == PanKind.PikPak)
+        return Results.BadRequest(new
+        {
+            ok = false,
+            error = "PikPak 不支持扫码登录，请用账号密码或粘贴 refresh_token 登录",
+        });
 
     string sessionId = Guid.NewGuid().ToString("N");
     if (kind == PanKind.Aliyun)
@@ -1081,6 +1138,47 @@ app.MapPost("/api/login/xunlei/password", async (HttpContext ctx, GeZiState stat
             DeviceId = svc.DeviceId,
         });
     return Results.Ok(LoginResultDto(saved, "迅雷云盘登录成功"));
+});
+
+// PikPak 账号密码登录（纯协议）：密码只用于本次登录不保存；
+// 设备指纹复用已有账号的，没有则生成后随凭据落盘永久复用。
+// 境外服务：代理为 none 时先提示（不拦截，用户可能有透明代理）。
+app.MapPost("/api/login/pikpak/password", async (HttpContext ctx, GeZiState state) =>
+{
+    var body = await ReadJsonBodyAsync(ctx);
+    string account = body.HasValue ? GetStr(body.Value, "account") : "";
+    string password = body.HasValue ? GetStr(body.Value, "password") : "";
+    if (string.IsNullOrWhiteSpace(account) || string.IsNullOrEmpty(password))
+        return Results.BadRequest(new { ok = false, error = "请输入 PikPak 账号和密码" });
+
+    string deviceId = LoginFlow.ExistingPikPakDeviceId(state)
+        ?? PikPakProtocol.NewDeviceId();
+    string refreshToken;
+    try
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        (refreshToken, _) = await PikPakClient.LoginAsync(
+            account.Trim(), password, deviceId, cts.Token);
+    }
+    catch (Exception ex)
+    {
+        string error = WebLog.RedactExtra(ex.Message);
+        if (string.Equals(state.GetSettings().ProxyMode, "none",
+                StringComparison.OrdinalIgnoreCase))
+            error += "。" + PikPakConstants.ProxyHint;
+        return Results.Ok(new { ok = false, error });
+    }
+    finally
+    {
+        password = "";
+    }
+    var saved = await LoginFlow.SaveAndValidateAsync(state, PanKind.PikPak,
+        "PikPak（账号登录）", new PanCredential
+        {
+            PikPakRefreshToken = "pprt:" + refreshToken,
+            PikPakDeviceId = deviceId,
+        });
+    return Results.Ok(LoginResultDto(saved, "PikPak 登录成功"));
 });
 
 app.MapGet("/api/qr/image", async (HttpContext ctx) =>

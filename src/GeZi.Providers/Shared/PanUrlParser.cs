@@ -19,6 +19,10 @@ using System.Text.RegularExpressions;
 using GeZi.Core.Api;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
+using GeZi.Providers.C139;
+using GeZi.Providers.Pan115;
+using GeZi.Providers.Tianyi;
+using GeZi.Providers.PikPak;
 
 namespace GeZi.Providers.Shared
 {
@@ -53,6 +57,12 @@ namespace GeZi.Providers.Shared
         private static readonly Regex XunleiHost =
             new Regex(@"^(?:[\w-]+\.)*xunlei\.com$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        private static readonly Regex C139Host =
+            new Regex(@"^(?:[\w-]+\.)*139\.com$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex PikPakHost =
+            new Regex(@"^(?:[\w-]+\.)*mypikpak\.com$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
         // ---- 分享 ID ----
         // 夸克/UC/阿里/迅雷都是 /s/{id}；id 允许字母数字下划线与短横。
         private static readonly Regex ShareId =
@@ -82,6 +92,42 @@ namespace GeZi.Providers.Shared
         {
             if (string.IsNullOrWhiteSpace(text))
                 return null;
+
+            // 🚨 天翼必须最先委托：分享码在 ?code= 里，通用提取码正则
+            // 会把 code= 当提取码抢走、分享 ID 却按 /s/ 找不到而漏判。
+            var tianyi = TianyiShareUrlParser.TryParse(text);
+            if (tianyi != null)
+                return tianyi;
+
+            // 115：口令形式 /{sw…}-{pwd}/ 与 hash 路由 #/s/ 通用正则认不了，委托专有解析。
+            var pan115 = Pan115ShareLink.Parse(text);
+            if (pan115 != null)
+                return pan115;
+
+            // PikPak：提取码在 ?pass_code=，通用正则不含该参数，委托专有解析。
+            var pikpak = PikPakShareLink.TryParse(text);
+            if (pikpak != null)
+                return pikpak;
+
+            // 移动云盘：/w/i/{linkID} 等形态，委托专有解析。先确认首个
+            // 链接的 host 真是 139 域名族，避免混排文案里提一句
+            // yun.139.com 就把别家链接误判成移动云盘。
+            string firstUrl = ExtractFirstUrl(text);
+            bool c139Host = firstUrl == null
+                || (Uri.TryCreate(firstUrl, UriKind.Absolute, out var firstUri)
+                    && C139Host.IsMatch(firstUri.Host ?? ""));
+            if (c139Host && C139ShareLink.LooksLike139(text)
+                && C139ShareLink.TryParse(text, out string c139Id, out string c139Pwd)
+                && !string.IsNullOrEmpty(c139Id))
+            {
+                return new PanShareRef
+                {
+                    Kind = PanKind.C139,
+                    ShareId = c139Id,
+                    Passcode = c139Pwd ?? "",
+                    RawUrl = text,
+                };
+            }
 
             string url = ExtractFirstUrl(text);
             if (string.IsNullOrEmpty(url))
@@ -149,6 +195,10 @@ namespace GeZi.Providers.Shared
             if (UcHost.IsMatch(host)) return PanKind.Uc;
             if (AliyunHost.IsMatch(host)) return PanKind.Aliyun;
             if (XunleiHost.IsMatch(host)) return PanKind.Xunlei;
+            if (C139Host.IsMatch(host)) return PanKind.C139;
+            if (Pan115ShareLink.IsPan115Host(host)) return PanKind.Pan115;
+            if (TianyiShareUrlParser.IsTianyiHost(host)) return PanKind.Tianyi;
+            if (PikPakHost.IsMatch(host)) return PanKind.PikPak;
             return null;
         }
 
@@ -164,7 +214,7 @@ namespace GeZi.Providers.Shared
 
             // 没有协议头时，按域名特征补一个（用户常直接粘 "pan.quark.cn/s/xxx"）
             var bare = Regex.Match(text,
-                @"(?:[\w-]+\.)*(?:quark\.cn|uc\.cn|aliyundrive\.com|alipan\.com|xunlei\.com)/[^\s""'<>，。；、）】]+",
+                @"(?:[\w-]+\.)*(?:quark\.cn|uc\.cn|aliyundrive\.com|alipan\.com|xunlei\.com|139\.com|115\.com|115cdn\.com|115rc\.com|anxia\.com|189\.cn|mypikpak\.com)/[^\s""'<>，。；、）】]+",
                 RegexOptions.IgnoreCase);
             if (bare.Success)
                 return "https://" + bare.Value.TrimEnd('.', ',', ';', ')', ']', '}');
@@ -181,6 +231,10 @@ namespace GeZi.Providers.Shared
                 case PanKind.Uc: return "UC网盘";
                 case PanKind.Aliyun: return "阿里云盘";
                 case PanKind.Xunlei: return "迅雷云盘";
+                case PanKind.C139: return "移动云盘";
+                case PanKind.Pan115: return "115网盘";
+                case PanKind.Tianyi: return "天翼云盘";
+                case PanKind.PikPak: return "PikPak";
                 default: return kind.ToString();
             }
         }

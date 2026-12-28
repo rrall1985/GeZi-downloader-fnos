@@ -353,9 +353,10 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 
 /* ── 登录页（原版四列平铺 + 竖线分隔，无第二层框） ── */
-.pan-columns { display: grid; grid-template-columns: repeat(4, 1fr); }
+.pan-columns { display: grid; grid-template-columns: repeat(4, 1fr); row-gap: 16px; }
 .pan-col { padding: 2px 16px 4px 0; min-width: 0; }
 .pan-col + .pan-col { border-left: 1px solid var(--border); padding-left: 16px; }
+.pan-col:nth-child(5), .pan-cell:nth-child(5) { border-left: none; padding-left: 0; }
 .pan-col-name { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
 .pan-col-status { font-size: 12px; color: var(--text-tertiary); line-height: 1.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pan-col-status .ok { color: var(--success); font-weight: 600; }
@@ -379,7 +380,7 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 .acc-ok { color: var(--success); }
 .acc-miss { color: var(--warning); }
 
-.pan-matrix { display: grid; grid-template-columns: repeat(4, 1fr); }
+.pan-matrix { display: grid; grid-template-columns: repeat(4, 1fr); row-gap: 16px; }
 .pan-cell { padding: 2px 16px 4px 0; }
 .pan-cell + .pan-cell { border-left: 1px solid var(--border); padding-left: 16px; }
 .pan-name { font-size: 12px; font-weight: 600; margin-bottom: 4px; }
@@ -484,7 +485,7 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 /* ══════ 响应式（窄屏不破版） ══════ */
 @media (max-width: 900px) {
   .pan-columns, .pan-matrix, .about-grid { grid-template-columns: repeat(2, 1fr); gap: 14px 0; }
-  .pan-col:nth-child(3), .pan-cell:nth-child(3) { border-left: none; padding-left: 0; }
+  .pan-col:nth-child(odd), .pan-cell:nth-child(odd) { border-left: none; padding-left: 0; }
 }
 @media (max-width: 760px) {
   .app { flex-direction: column; }

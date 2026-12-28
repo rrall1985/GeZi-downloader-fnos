@@ -30,6 +30,12 @@ public sealed class AccountRecord
     public string XunleiRefreshToken { get; set; } = "";
     public string CaptchaToken { get; set; } = "";
     public string DeviceId { get; set; } = "";
+    public string C139Cookie { get; set; } = "";
+    public string Pan115Cookie { get; set; } = "";
+    public string TianyiCookie { get; set; } = "";
+    public string PikPakRefreshToken { get; set; } = "";
+    /// <summary>PikPak 设备指纹（非凭据本身，与 DeviceId 一样明文存，须永久复用）。</summary>
+    public string PikPakDeviceId { get; set; } = "";
     public long UpdatedAt { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     public PanCredential ToCredential()
@@ -46,6 +52,11 @@ public sealed class AccountRecord
             XunleiRefreshToken = SecretProtector.UnprotectField(XunleiRefreshToken),
             CaptchaToken = SecretProtector.UnprotectField(CaptchaToken),
             DeviceId = DeviceId,
+            C139Cookie = SecretProtector.UnprotectField(C139Cookie),
+            Pan115Cookie = SecretProtector.UnprotectField(Pan115Cookie),
+            TianyiCookie = SecretProtector.UnprotectField(TianyiCookie),
+            PikPakRefreshToken = SecretProtector.UnprotectField(PikPakRefreshToken),
+            PikPakDeviceId = PikPakDeviceId,
         };
     }
 
@@ -61,6 +72,11 @@ public sealed class AccountRecord
         XunleiRefreshToken = SecretProtector.ProtectField(c.XunleiRefreshToken ?? "");
         CaptchaToken = SecretProtector.ProtectField(c.CaptchaToken ?? "");
         DeviceId = c.DeviceId ?? "";
+        C139Cookie = SecretProtector.ProtectField(c.C139Cookie ?? "");
+        Pan115Cookie = SecretProtector.ProtectField(c.Pan115Cookie ?? "");
+        TianyiCookie = SecretProtector.ProtectField(c.TianyiCookie ?? "");
+        PikPakRefreshToken = SecretProtector.ProtectField(c.PikPakRefreshToken ?? "");
+        PikPakDeviceId = c.PikPakDeviceId ?? "";
         UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     }
 
@@ -81,6 +97,11 @@ public sealed class AccountRecord
             XunleiRefreshToken = XunleiRefreshToken,
             CaptchaToken = CaptchaToken,
             DeviceId = DeviceId,
+            C139Cookie = C139Cookie,
+            Pan115Cookie = Pan115Cookie,
+            TianyiCookie = TianyiCookie,
+            PikPakRefreshToken = PikPakRefreshToken,
+            PikPakDeviceId = PikPakDeviceId,
             UpdatedAt = UpdatedAt,
         };
     }
@@ -401,6 +422,11 @@ public sealed class GeZiState
                         xunleiRefreshToken = c.XunleiRefreshToken ?? "",
                         captchaToken = c.CaptchaToken ?? "",
                         deviceId = c.DeviceId ?? "",
+                        c139Cookie = c.C139Cookie ?? "",
+                        pan115Cookie = c.Pan115Cookie ?? "",
+                        tianyiCookie = c.TianyiCookie ?? "",
+                        pikpakRefreshToken = c.PikPakRefreshToken ?? "",
+                        pikpakDeviceId = c.PikPakDeviceId ?? "",
                     },
                 });
             }
@@ -529,6 +555,11 @@ public sealed class GeZiState
                             cred.XunleiRefreshToken = BackupStr(cEl, "xunleiRefreshToken");
                             cred.CaptchaToken = BackupStr(cEl, "captchaToken");
                             cred.DeviceId = BackupStr(cEl, "deviceId");
+                            cred.C139Cookie = BackupStr(cEl, "c139Cookie");
+                            cred.Pan115Cookie = BackupStr(cEl, "pan115Cookie");
+                            cred.TianyiCookie = BackupStr(cEl, "tianyiCookie");
+                            cred.PikPakRefreshToken = BackupStr(cEl, "pikpakRefreshToken");
+                            cred.PikPakDeviceId = BackupStr(cEl, "pikpakDeviceId");
                         }
                         if (!cred.HasAny)
                         {

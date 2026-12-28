@@ -51,5 +51,19 @@ namespace GeZi.Core.Models
         /// 不登记清理（可能正被别的任务使用），只用于写回 SavedFid 供换链复用。
         /// </summary>
         public string ReusedStoredId { get; set; }
+
+        /// <summary>
+        /// 取链响应头下发的下载专用 Cookie（115 path 绑定 GuestCookie，
+        /// 约 900 秒有效，CDN 只认这一条；其它网盘恒为 null）。
+        /// 🚨 下载凭证：只进请求头，绝不进日志 / DTO / 落盘，
+        /// 过期靠重新取链刷新。下载头注入时优先于账号 Cookie。
+        /// </summary>
+        public string GuestCookie { get; set; }
+
+        /// <summary>
+        /// 直链自带的并发上限（115 直链 URL 的 c 参数，0 = 不限）。
+        /// 超过会 403「115 pmt 3-2」，建任务/续传的并发必须按此封顶。
+        /// </summary>
+        public int MaxConnections { get; set; }
     }
 }

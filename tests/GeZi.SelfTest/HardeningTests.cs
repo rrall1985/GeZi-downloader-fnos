@@ -183,6 +183,49 @@ namespace GeZi.SelfTest
                 && rel.HtmlUrl.Contains("/releases/tag/v0.0.5"));
             Check("update.release_bad_tag_null",
                 GitHubReleaseChecker.Parse("{\"tag_name\":\"nightly\"}") == null);
+
+            // 0.0.13：避开 api.github.com 未认证限流 —— 重定向 Location 解析
+            Check("update.redirect_tag_absolute",
+                GitHubReleaseChecker.ParseTagFromRedirectLocation(
+                    "https://github.com/rrall1985/GeZi-downloader-fnos/releases/tag/v0.0.12")
+                    == "v0.0.12");
+            Check("update.redirect_tag_relative",
+                GitHubReleaseChecker.ParseTagFromRedirectLocation(
+                    "/rrall1985/GeZi-downloader-fnos/releases/tag/v0.0.13")
+                    == "v0.0.13");
+            Check("update.redirect_no_tag_null",
+                GitHubReleaseChecker.ParseTagFromRedirectLocation(
+                    "https://github.com/rrall1985/GeZi-downloader-fnos/releases")
+                    == null
+                && GitHubReleaseChecker.ParseTagFromRedirectLocation("") == null
+                && GitHubReleaseChecker.ParseTagFromRedirectLocation(null) == null);
+            var fromTag = GitHubReleaseChecker.BuildReleaseFromTag("v0.0.13",
+                "https://github.com/rrall1985/GeZi-downloader-fnos/releases/tag/v0.0.13");
+            Check("update.build_from_tag",
+                fromTag != null && fromTag.Version.ToString() == "0.0.13"
+                && fromTag.HtmlUrl.Contains("/releases/tag/v0.0.13"));
+            Check("update.build_from_bad_tag_null",
+                GitHubReleaseChecker.BuildReleaseFromTag("nightly", "") == null);
+
+            // releases.atom 首条解析
+            string atom = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                + "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+                + "<entry><title>GeZi v0.0.13</title>"
+                + "<link rel=\"alternate\" type=\"text/html\" "
+                + "href=\"https://github.com/rrall1985/GeZi-downloader-fnos/releases/tag/v0.0.13\"/>"
+                + "<updated>2026-12-28T08:00:00Z</updated></entry>"
+                + "<entry><title>GeZi v0.0.12</title>"
+                + "<link rel=\"alternate\" type=\"text/html\" "
+                + "href=\"https://github.com/rrall1985/GeZi-downloader-fnos/releases/tag/v0.0.12\"/>"
+                + "<updated>2026-12-27T08:00:00Z</updated></entry></feed>";
+            var atomRel = GitHubReleaseChecker.ParseAtom(atom);
+            Check("update.atom_first_entry",
+                atomRel != null && atomRel.Version.ToString() == "0.0.13"
+                && atomRel.Title == "GeZi v0.0.13"
+                && atomRel.PublishedAt != null);
+            Check("update.atom_garbage_null",
+                GitHubReleaseChecker.ParseAtom("") == null
+                && GitHubReleaseChecker.ParseAtom("<feed></feed>") == null);
         }
 
         private static void TestPreviewPathGuard()

@@ -23,6 +23,10 @@ using GeZi.Providers.Quark;
 using GeZi.Providers.Uc;
 using GeZi.Providers.Aliyun;
 using GeZi.Providers.Xunlei;
+using GeZi.Providers.C139;
+using GeZi.Providers.Pan115;
+using GeZi.Providers.Tianyi;
+using GeZi.Providers.PikPak;
 
 namespace GeZi.Providers
 {
@@ -97,6 +101,28 @@ namespace GeZi.Providers
         /// </summary>
         public string XunleiAppDeviceId { get; set; } = "";
 
+        /// <summary>移动云盘网页登录 Cookie（yun.139.com，含 authorization）。服务端 Set-Cookie 续期经快照回写。</summary>
+        public string C139Cookie { get; set; } = "";
+
+        /// <summary>115 网页登录 Cookie（115.com，含 UID/CID/SEID）。下载直链也要带（GuestCookie 优先）。</summary>
+        public string Pan115Cookie { get; set; } = "";
+
+        /// <summary>
+        /// 天翼网页登录 Cookie（cloud.189.cn，含 COOKIE_LOGIN_USER，绑定登录 IP）。
+        /// 服务端约 13 分钟轮换一次，轮换回写是登录态存活的关键。
+        /// </summary>
+        public string TianyiCookie { get; set; } = "";
+
+        /// <summary>
+        /// PikPak refresh_token 打包串（pprt: 安卓令牌 / ppw: 网页令牌）。
+        /// 续期时服务端轮换，经 CredentialChanged 回写；与阿里/迅雷的
+        /// refresh_token 是三套体系，必须分字段。
+        /// </summary>
+        public string PikPakRefreshToken { get; set; } = "";
+
+        /// <summary>PikPak 设备指纹（32 hex）。登录时生成后永久复用，换设备易触发风控。</summary>
+        public string PikPakDeviceId { get; set; } = "";
+
         public PanCredential Clone()
         {
             return new PanCredential
@@ -112,6 +138,11 @@ namespace GeZi.Providers
                 CaptchaToken = CaptchaToken ?? "",
                 DeviceId = DeviceId ?? "",
                 XunleiAppDeviceId = XunleiAppDeviceId ?? "",
+                C139Cookie = C139Cookie ?? "",
+                Pan115Cookie = Pan115Cookie ?? "",
+                TianyiCookie = TianyiCookie ?? "",
+                PikPakRefreshToken = PikPakRefreshToken ?? "",
+                PikPakDeviceId = PikPakDeviceId ?? "",
             };
         }
 
@@ -137,6 +168,11 @@ namespace GeZi.Providers
             MergeField(changed, "CaptchaToken", other.CaptchaToken, v => CaptchaToken = v, () => CaptchaToken);
             MergeField(changed, "DeviceId", other.DeviceId, v => DeviceId = v, () => DeviceId);
             MergeField(changed, "XunleiAppDeviceId", other.XunleiAppDeviceId, v => XunleiAppDeviceId = v, () => XunleiAppDeviceId);
+            MergeField(changed, "C139Cookie", other.C139Cookie, v => C139Cookie = v, () => C139Cookie);
+            MergeField(changed, "Pan115Cookie", other.Pan115Cookie, v => Pan115Cookie = v, () => Pan115Cookie);
+            MergeField(changed, "TianyiCookie", other.TianyiCookie, v => TianyiCookie = v, () => TianyiCookie);
+            MergeField(changed, "PikPakRefreshToken", other.PikPakRefreshToken, v => PikPakRefreshToken = v, () => PikPakRefreshToken);
+            MergeField(changed, "PikPakDeviceId", other.PikPakDeviceId, v => PikPakDeviceId = v, () => PikPakDeviceId);
             return changed;
         }
 
@@ -160,7 +196,11 @@ namespace GeZi.Providers
                     || !string.IsNullOrEmpty(RefreshToken)
                     || !string.IsNullOrEmpty(AccessToken)
                     || !string.IsNullOrEmpty(PanToken)
-                    || !string.IsNullOrEmpty(XunleiRefreshToken);
+                    || !string.IsNullOrEmpty(XunleiRefreshToken)
+                    || !string.IsNullOrEmpty(C139Cookie)
+                    || !string.IsNullOrEmpty(Pan115Cookie)
+                    || !string.IsNullOrEmpty(TianyiCookie)
+                    || !string.IsNullOrEmpty(PikPakRefreshToken);
             }
         }
     }
@@ -178,6 +218,7 @@ namespace GeZi.Providers
         public static readonly PanKind[] All =
         {
             PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei,
+            PanKind.C139, PanKind.Pan115, PanKind.Tianyi, PanKind.PikPak,
         };
 
         /// <summary>
@@ -203,6 +244,18 @@ namespace GeZi.Providers
                 case PanKind.Xunlei:
                     return new XunleiClient(cred.PanToken, cred.CaptchaToken, null, cred.DeviceId, null,
                                        cred.XunleiRefreshToken, cred.XunleiAppDeviceId);
+
+                case PanKind.C139:
+                    return new C139Client(cred.C139Cookie);
+
+                case PanKind.Pan115:
+                    return new Pan115Client(cred.Pan115Cookie);
+
+                case PanKind.Tianyi:
+                    return new TianyiClient(cred.TianyiCookie);
+
+                case PanKind.PikPak:
+                    return new PikPakClient(cred.PikPakRefreshToken, cred.PikPakDeviceId);
 
                 case PanKind.Quark:
                     // 夸克复用已验证的 QuarkClient，用适配器接入统一接口（不重写网络逻辑）。
@@ -265,6 +318,25 @@ namespace GeZi.Providers
                              + "取直链需要极验验证码 token，客户端会自动申请；"
                              + "分享文件需先转存到自己的网盘再取链，取完立即清理。",
                     };
+                case PanKind.C139:
+                    return C139Capabilities.Create();
+                case PanKind.Pan115:
+                    return Pan115Constants.Capabilities();
+                case PanKind.Tianyi:
+                    // 与 TianyiClient.Capabilities 同口径（能力声明在客户端，注册表照抄防漂移）。
+                    return new PanCapabilities
+                    {
+                        TransferFree = false,
+                        NeedsCaptcha = false,
+                        NeedsSignature = true,
+                        SupportsPasscode = true,
+                        SupportsSubFolder = true,
+                        RequiresLogin = true,
+                        Note = "网页 Cookie 登录（cloud.189.cn，含 COOKIE_LOGIN_USER，绑定登录 IP）；"
+                             + "分享必须先转存到临时目录再取链，下载结束后清理临时目录。",
+                    };
+                case PanKind.PikPak:
+                    return PikPakConstants.Capabilities();
                 default:
                     return new PanCapabilities();
             }
@@ -282,6 +354,14 @@ namespace GeZi.Providers
                     return "阿里云盘 App 扫码登录，或粘贴 refresh_token";
                 case PanKind.Xunlei:
                     return "手机号短信 / 账号密码登录，或粘贴 pan_token（Cookie 串可自动识别）";
+                case PanKind.C139:
+                    return C139Capabilities.CredentialHint;
+                case PanKind.Pan115:
+                    return Pan115Constants.CredentialHint;
+                case PanKind.Tianyi:
+                    return "网页登录 Cookie（cloud.189.cn，含 COOKIE_LOGIN_USER）";
+                case PanKind.PikPak:
+                    return "账号密码登录，或粘贴 refresh_token（自动识别）";
                 default:
                     return "";
             }

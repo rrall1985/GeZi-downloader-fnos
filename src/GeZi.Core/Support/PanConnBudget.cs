@@ -60,8 +60,20 @@ namespace GeZi.Core.Support
         /// <summary>迅雷云盘：测试期全放开到 4096。正常态实测值是 16（单 IP 封 16 条，再多 503）。</summary>
         public const int Xunlei = 4096;
 
-        /// <summary>支持的网盘数量（PanKind: Quark=0 / Uc=1 / Aliyun=2 / Xunlei=3）。</summary>
-        public const int PanCount = 4;
+        /// <summary>移动云盘：物理天花板 4096；设置页默认上限 64（OBS 预签名直链，未实测拐点，保守取值）。</summary>
+        public const int C139 = 4096;
+
+        /// <summary>115 网盘：物理天花板 4096；设置页默认上限 2048（上游口径），且单链再受直链 c 参数封顶。</summary>
+        public const int Pan115 = 4096;
+
+        /// <summary>天翼云盘：物理天花板 4096；设置页默认上限 32（上游口径）。</summary>
+        public const int Tianyi = 4096;
+
+        /// <summary>PikPak：物理天花板 4096；设置页默认上限 64（境外代理出口，未实测拐点，保守取值）。</summary>
+        public const int PikPak = 4096;
+
+        /// <summary>支持的网盘数量（PanKind: Quark=0 / Uc=1 / Aliyun=2 / Xunlei=3 / C139=4 / Pan115=5 / Tianyi=6 / PikPak=7）。</summary>
+        public const int PanCount = 8;
 
         /// <summary>
         /// 每个任务开始时**必须阻塞拿到**的连接数下限（保证任务能真正跑起来）。
@@ -87,6 +99,10 @@ namespace GeZi.Core.Support
                 case 1: return Uc;
                 case 2: return Aliyun;
                 case 3: return Xunlei;
+                case 4: return C139;
+                case 5: return Pan115;
+                case 6: return Tianyi;
+                case 7: return PikPak;
                 default: return Quark;
             }
         }

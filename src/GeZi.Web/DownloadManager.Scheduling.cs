@@ -146,6 +146,10 @@ public sealed partial class DownloadManager
                 [(int)PanKind.Uc] = settings.UcConcurrency,
                 [(int)PanKind.Aliyun] = settings.AliyunConcurrency,
                 [(int)PanKind.Xunlei] = settings.XunleiConcurrency,
+                [(int)PanKind.C139] = settings.C139Concurrency,
+                [(int)PanKind.Pan115] = settings.Pan115Concurrency,
+                [(int)PanKind.Tianyi] = settings.TianyiConcurrency,
+                [(int)PanKind.PikPak] = settings.PikPakConcurrency,
             };
             int[] alloc = FairConnAllocator.Allocate(
                 wants, pans, panBudgets, GlobalConnBudget(settings));

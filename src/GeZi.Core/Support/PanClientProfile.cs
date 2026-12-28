@@ -11,7 +11,7 @@ using System.Collections.Generic;
 namespace GeZi.Core.Support
 {
     /// <summary>
-    /// 四家网盘的「客户端身份档案」——取链与下载必须共用同一份。
+    /// 八家网盘的「客户端身份档案」——取链与下载必须共用同一份。
     ///
     /// <para>
     /// 🚨🚨 为什么需要它：服务端判定「你是不是官方客户端」看的是一整组特征
@@ -175,6 +175,82 @@ namespace GeZi.Core.Support
                 Query = Dict(),
                 CommonHeaders = Common("empty", "cors", "same-site", null),
                 ForbiddenHeaders = Set("Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform"),
+                UseOpenSsl = false,
+            };
+
+            // ---------------- 移动云盘（139） ----------------
+            // 与 C139Constants 同值：PC 网页 UA；直链是 OBS 预签名，
+            // 禁止 Cookie / Authorization（凭据只进 API 请求，不进 CDN）。
+            const string c139Ua =
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+            map[Api.PanKind.C139] = new Profile
+            {
+                Kind = Api.PanKind.C139,
+                ApiUserAgent = c139Ua,
+                DownloadUserAgent = c139Ua,
+                Referer = "https://yun.139.com/",
+                Origin = "https://yun.139.com",
+                Query = Dict(),
+                CommonHeaders = Common("empty", "cors", "same-site", null),
+                ForbiddenHeaders = Set("Cookie", "Authorization"),
+                UseOpenSsl = false,
+            };
+
+            // ---------------- 115 网盘 ----------------
+            // 与 Pan115Constants 同值：网页接口 Chrome UA，取链/下载
+            // 115Browser UA（直链 CDN 按此校验）。下载必须带 Cookie：
+            // GuestCookie 优先、账号 Cookie 兜底，由 DownloadManager
+            // 单独注入，所以档案层把 Cookie/Authorization 列为禁止项，
+            // 防止公共头把别的凭据带进去。
+            map[Api.PanKind.Pan115] = new Profile
+            {
+                Kind = Api.PanKind.Pan115,
+                ApiUserAgent =
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36",
+                DownloadUserAgent = "Mozilla/5.0 115Browser/36.0.1",
+                Referer = "https://115.com/",
+                Origin = "https://115.com",
+                Query = Dict(),
+                CommonHeaders = Common("empty", "cors", "same-site", null),
+                ForbiddenHeaders = Set("Cookie", "Authorization"),
+                UseOpenSsl = false,
+            };
+
+            // ---------------- 天翼云盘 ----------------
+            // 与 TianyiConstants 同值：普通 Chrome UA；下载直链是签名
+            // URL，绝不带 Cookie（登录 Cookie 绑定 IP 且会外泄）。
+            const string tianyiUa =
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+            map[Api.PanKind.Tianyi] = new Profile
+            {
+                Kind = Api.PanKind.Tianyi,
+                ApiUserAgent = tianyiUa,
+                DownloadUserAgent = tianyiUa,
+                Referer = "https://cloud.189.cn/web/",
+                Origin = "https://cloud.189.cn",
+                Query = Dict(),
+                CommonHeaders = Common("empty", "cors", "same-site", null),
+                ForbiddenHeaders = Set("Cookie", "Authorization"),
+                UseOpenSsl = false,
+            };
+
+            // ---------------- PikPak ----------------
+            // 与 PikPakConstants 同值：安卓客户端 UA；下载只带 UA，
+            // 禁 Cookie / Authorization / Referer / Origin
+            // （预签名 CDN，安卓身份没有网页来源）。
+            map[Api.PanKind.PikPak] = new Profile
+            {
+                Kind = Api.PanKind.PikPak,
+                ApiUserAgent = "ANDROID-com.pikcloud.pikpak/1.21.0",
+                DownloadUserAgent = "ANDROID-com.pikcloud.pikpak/1.21.0",
+                Referer = "",
+                Origin = "",
+                Query = Dict(),
+                CommonHeaders = Dict(),
+                ForbiddenHeaders = Set("Cookie", "Authorization", "Referer", "Origin"),
                 UseOpenSsl = false,
             };
 

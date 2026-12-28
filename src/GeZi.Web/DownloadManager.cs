@@ -501,7 +501,7 @@ public sealed partial class DownloadManager
 
         var shareRef = PanUrlParser.Parse(text);
         if (shareRef == null)
-            throw new ArgumentException("无法识别分享链接，请检查是否包含夸克 / UC / 阿里云盘 / 迅雷云盘分享地址");
+            throw new ArgumentException("无法识别分享链接，请检查是否包含夸克 / UC / 阿里云盘 / 迅雷云盘 / 移动云盘 / 115网盘 / 天翼云盘 / PikPak 分享地址");
 
         if (!string.IsNullOrWhiteSpace(passcode))
             shareRef.Passcode = passcode.Trim();
@@ -773,6 +773,9 @@ public sealed partial class DownloadManager
                 job.StoredIds.Add(link.StoredId);
 
             int chunks = ResolveChunkCount(kind, link.Size, chunkCountOverride);
+            // 115 直链自带并发上限（c 参数），超过 403：建任务即封顶
+            if (link.MaxConnections > 0)
+                chunks = Math.Min(chunks, link.MaxConnections);
             job.ChunkCount = chunks;
             _jobs[id] = job;
             PersistJob(job, force: true);
@@ -851,9 +854,12 @@ public sealed partial class DownloadManager
         // FusionDownloader.BuildOptions + DownloadCookie 注入同一组头，
         // 这里按 PanKind 对齐。续传共用本方法，同样生效。
         // Cookie 只进内存中的请求配置：不落盘、不进 DTO、日志只记有无。
-        string cookie = DownloadCookieFor(job, kind);
+        string cookie = DownloadCookieFor(job, kind, link);
         ApplyPanHeaders(cfg, kind, cookie);
-        if ((kind == PanKind.Quark || kind == PanKind.Uc)
+        // 115 续传重取链后直链 c 参数可能变小：并发再按新链封顶
+        if (link.MaxConnections > 0 && cfg.ChunkCount > link.MaxConnections)
+            cfg.ChunkCount = link.MaxConnections;
+        if ((kind == PanKind.Quark || kind == PanKind.Uc || kind == PanKind.Pan115)
             && string.IsNullOrEmpty(cookie))
             WebLog.Instance.Warn("download",
                 $"任务缺少账号 Cookie，直链可能被拒（412）id={job.Id} kind={kind}，请重新登录");
@@ -947,23 +953,30 @@ public sealed partial class DownloadManager
     }
 
     /// <summary>
-    /// 夸克/UC 直链要带的账号 Cookie（阿里/迅雷是 OSS 预签名直链，
-    /// 不带 Cookie，返回空）。优先账号记录（取链后凭据续期已回写，
-    /// AttachDownload 时读到的就是最新值）；记录为空时退回 provider
-    /// 当前快照兜底。返回值只许进请求头，绝不记日志/落盘/进 DTO。
+    /// 直链要带的 Cookie：夸克/UC 带账号 Cookie；115 优先取链下发的
+    /// GuestCookie（path 绑定、CDN 只认这一条），没有才退回账号
+    /// Cookie；阿里/迅雷/移动云盘/天翼/PikPak 是预签名直链，
+    /// 明确不带 Cookie（天翼/PikPak/139 禁 Cookie/Authorization）。
+    /// 账号 Cookie 优先读账号记录（取链后凭据续期已回写），记录为空
+    /// 时退回 provider 当前快照兜底。返回值只许进请求头，
+    /// 绝不记日志/落盘/进 DTO。
     /// </summary>
-    private string DownloadCookieFor(DownloadJob job, PanKind kind)
+    private string DownloadCookieFor(DownloadJob job, PanKind kind, DownloadLink link = null)
     {
-        if (kind != PanKind.Quark && kind != PanKind.Uc)
+        if (kind == PanKind.Pan115 && !string.IsNullOrEmpty(link?.GuestCookie))
+            return link.GuestCookie;
+        if (kind != PanKind.Quark && kind != PanKind.Uc && kind != PanKind.Pan115)
             return "";
         try
         {
             var cred = _state?.FindAccount(job.AccountId)?.ToCredential();
-            string cookie = kind == PanKind.Quark ? cred?.QuarkCookie : cred?.UcCookie;
+            string cookie = kind == PanKind.Quark ? cred?.QuarkCookie
+                : kind == PanKind.Uc ? cred?.UcCookie : cred?.Pan115Cookie;
             if (!string.IsNullOrEmpty(cookie))
                 return cookie;
             var snap = CredentialSnapshot.FromProvider(job.Provider);
-            return (kind == PanKind.Quark ? snap?.QuarkCookie : snap?.UcCookie) ?? "";
+            return (kind == PanKind.Quark ? snap?.QuarkCookie
+                : kind == PanKind.Uc ? snap?.UcCookie : snap?.Pan115Cookie) ?? "";
         }
         catch
         {
@@ -989,7 +1002,9 @@ public sealed partial class DownloadManager
     /// 按网盘档案给下载配置注入直链请求头，与上游
     /// FusionDownloader.BuildOptions 同口径：DownloadUserAgent / Referer /
     /// Origin / CommonHeaders（剔除 ForbiddenHeaders 与受限头）；
-    /// 夸克/UC 填账号 Cookie，阿里/迅雷明确不填；UC（UseOpenSsl）
+    /// 夸克/UC 填账号 Cookie、115 填 GuestCookie/账号 Cookie，
+    /// 其余五家明确不填 Cookie/Authorization（PikPak 连 Referer/Origin
+    /// 都不带，档案为空即不注入）；UC（UseOpenSsl）
     /// 切 OpenSslChunkTransport（原生库不可用时降级默认通道）。
     /// 纯函数（不读状态、不记日志），供 SelfTest 回归断言。
     /// </summary>
@@ -1021,11 +1036,15 @@ public sealed partial class DownloadManager
             }
         }
 
-        if ((kind == PanKind.Quark || kind == PanKind.Uc)
+        if ((kind == PanKind.Quark || kind == PanKind.Uc || kind == PanKind.Pan115)
             && !string.IsNullOrEmpty(cookie))
             request.Headers["Cookie"] = cookie;
         else
             request.Headers.Remove("Cookie");
+        // 预签名直链绝不带 Authorization（档案 ForbiddenHeaders 已声明，这里兜底剔除）
+        if (profile.ForbiddenHeaders != null
+            && profile.ForbiddenHeaders.Contains("Authorization"))
+            request.Headers.Remove("Authorization");
 
         if (profile.UseOpenSsl && OpenSslChunkTransport.Instance.IsAvailable)
             cfg.Transport = OpenSslChunkTransport.Instance;
@@ -1234,6 +1253,8 @@ public sealed partial class DownloadManager
             job.UnsubscribeCredential = () => { unsubscribe(); provider.Dispose(); };
             int chunks = ResolveChunkCount(kind, job.Size,
                 job.ChunkCount > 0 ? job.ChunkCount : (int?)null);
+            if (link.MaxConnections > 0)
+                chunks = Math.Min(chunks, link.MaxConnections);
             job.ChunkCount = chunks;
             PersistJob(job, force: true);
             AttachDownload(job, link, destDirAbs, chunks);

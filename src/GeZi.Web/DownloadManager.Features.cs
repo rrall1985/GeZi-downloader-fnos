@@ -191,6 +191,18 @@ public sealed partial class DownloadManager
             case PanKind.Xunlei:
                 hint = "直链有效期有限（通常数小时内），过期后需重新取链；迅雷直链一般可直接在外部工具中使用，但可能受账号与风控限制。";
                 break;
+            case PanKind.C139:
+                hint = "移动云盘直链为预签名地址（约 900 秒有效），过期后需重新取链；外部工具需带 PC 浏览器 UA 与 yun.139.com Referer。";
+                break;
+            case PanKind.Pan115:
+                hint = "115 直链有效期有限（约 900 秒），且下载必须携带取链下发的 Cookie 与 115Browser UA，本导出不含 Cookie，外部工具通常无法直接使用。";
+                break;
+            case PanKind.Tianyi:
+                hint = "天翼直链有效期有限，过期后需重新取链；一般可直接在外部工具中使用（不要携带登录 Cookie）。";
+                break;
+            case PanKind.PikPak:
+                hint = "PikPak 直链为预签名地址，有效期有限，过期后需重新取链；外部工具请只带安卓 UA，不要携带 Cookie/Authorization。";
+                break;
             default:
                 hint = "直链有效期有限，过期后需重新取链。";
                 break;
@@ -377,7 +389,7 @@ public sealed partial class DownloadManager
         var refs = ShareTextSplitter.Split(text);
         if (refs.Count == 0)
             throw new ArgumentException(
-                "无法识别分享链接，请检查是否包含夸克 / UC / 阿里云盘 / 迅雷云盘分享地址");
+                "无法识别分享链接，请检查是否包含夸克 / UC / 阿里云盘 / 迅雷云盘 / 移动云盘 / 115网盘 / 天翼云盘 / PikPak 分享地址");
 
         var accounts = _state?.ListAccountRecords() ?? new List<AccountRecord>();
         AccountRecord preferred = string.IsNullOrWhiteSpace(accountId)

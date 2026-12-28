@@ -87,7 +87,11 @@ namespace GeZi.Core.Support
             {
                 case (int)PanKind.Xunlei: return 512 * 1024;      // 0.5 MB/s
                 case (int)PanKind.Aliyun: return 1024 * 1024;     // 1 MB/s
+                case (int)PanKind.Tianyi: return 1024 * 1024;     // 1 MB/s（并发上限 32，未实测）
+                case (int)PanKind.PikPak: return 1024 * 1024;     // 1 MB/s（代理出口，未实测）
+                case (int)PanKind.C139: return 1024 * 1024;       // 1 MB/s（未实测）
                 case (int)PanKind.Uc: return 2 * 1024 * 1024;     // 2 MB/s
+                case (int)PanKind.Pan115: return 2 * 1024 * 1024; // 2 MB/s（未实测）
                 default: return 5 * 1024 * 1024;                  // 夸克 5 MB/s
             }
         }
@@ -103,6 +107,14 @@ namespace GeZi.Core.Support
                     return "阿里单 IP 约 2.5 MB/s 硬限速";
                 case (int)PanKind.Xunlei:
                     return "迅雷并发封 16，超了会大面积 503";
+                case (int)PanKind.C139:
+                    return "移动云盘 OBS 预签名直链约 900 秒，换链刷新";
+                case (int)PanKind.Pan115:
+                    return "115 直链带并发上限（c 参数），超了 403";
+                case (int)PanKind.Tianyi:
+                    return "天翼并发上限 32（上游口径）";
+                case (int)PanKind.PikPak:
+                    return "PikPak 境外服务，速度受代理出口影响";
                 default:
                     return "夸克按连接限速，加连接线性有效";
             }

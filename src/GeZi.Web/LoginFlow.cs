@@ -111,6 +111,20 @@ public static class LoginFlow
         result.Record = state.FindAccount(accountId) ?? rec ?? result.Record;
     }
 
+    /// <summary>已有 PikPak 账号的设备指纹（账密登录复用，避免每次都当新设备触发风控）。</summary>
+    public static string ExistingPikPakDeviceId(GeZiState state)
+    {
+        foreach (var rec in state.ListAccountRecords())
+        {
+            if (rec.Kind != PanKind.PikPak)
+                continue;
+            string deviceId = rec.ToCredential().PikPakDeviceId;
+            if (!string.IsNullOrEmpty(deviceId))
+                return deviceId;
+        }
+        return null;
+    }
+
     /// <summary>已有同网盘账号的设备 ID（迅雷登录复用，避免每次都当新设备触发风控）。</summary>
     public static string ExistingDeviceId(GeZiState state, PanKind kind)
     {

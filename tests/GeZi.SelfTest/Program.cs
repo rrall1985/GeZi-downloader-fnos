@@ -252,6 +252,11 @@ namespace GeZi.SelfTest
         Run("verify_hash_setting", TestVerifyHashSetting);
         Run("dl_engine_small_file_resume", TestDlEngineSmallFileResume);
         Run("upstream_250", TestUpstream250);
+        Run("pan115", TestPan115);
+        Run("tianyi", TestTianyi);
+        Run("pikpak", TestPikPak);
+        Run("c139", TestC139);
+        Run("integration_013", TestIntegration013);
             }
             catch (Exception ex)
             {
@@ -569,7 +574,7 @@ namespace GeZi.SelfTest
         private static void TestPanProviders()
         {
             var cred = new PanCredential();
-            Check("pan.registry_all", PanProviderRegistry.All.Length == 4);
+            Check("pan.registry_all", PanProviderRegistry.All.Length == 8);
 
             // 未登录时创建客户端不应抛异常（由 UI 引导登录）
             using (var uc = (UcDriveClient)PanProviderRegistry.Create(PanKind.Uc, cred))
