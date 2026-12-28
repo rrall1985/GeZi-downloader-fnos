@@ -1,5 +1,5 @@
 appname=gezi-downloader
-version=0.0.13
+version=0.0.14
 display_name=鸽子下载
 desc=八网盘（夸克/UC/阿里云盘/迅雷云盘/移动云盘/115网盘/天翼云盘/PikPak）高并发多连接下载器，支持分享链接解析、免转存直链、断点续传
 maintainer=rrall1985

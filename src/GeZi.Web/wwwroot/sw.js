@@ -1,8 +1,10 @@
-/* 鸽子下载 Service Worker（0.0.11）
+/* 鸽子下载 Service Worker（0.0.14）
+   静态资源网络优先：升级后首屏即新版，避免旧 app.js 与新 index 错配
+   （0.0.13 真机：新 index + 缓存旧 app.js 导致新四家表单/卡片缺失）。
    只缓存静态资源，绝不缓存 API：任务/账号/设置等接口一律直连网络。
    所有路径相对 SW 自身作用域（网关前缀 /app/gezi-downloader/ 或独立端口 /），
    不写死前缀，两种入口都正确。 */
-const CACHE = 'gezi-static-v0.0.11';
+const CACHE = 'gezi-static-v0.0.14';
 const STATIC_ASSETS = [
   './',
   'index.html',
@@ -56,19 +58,16 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // 静态资源：缓存优先 + 后台更新（stale-while-revalidate）
+  // 静态资源：网络优先（升级即生效），断网回退缓存
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const hit = await cache.match(req, { ignoreSearch: true });
-    const network = fetch(req).then((res) => {
+    try {
+      const res = await fetch(req);
       if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
       return res;
-    }).catch(() => null);
-    if (hit) {
-      e.waitUntil(network.catch(() => {}));
-      return hit;
+    } catch {
+      const hit = await cache.match(req, { ignoreSearch: true });
+      return hit || new Response('离线且无缓存', { status: 503 });
     }
-    const res = await network;
-    return res || new Response('离线且无缓存', { status: 503 });
   })());
 });

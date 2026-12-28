@@ -21,9 +21,9 @@ const CRED_FIELDS = {
     ['captchaToken', 'x-captcha-token（可选）'],
     ['deviceId', '设备 ID（可选）'],
   ],
-  C139: [['c139Cookie', '移动云盘登录 Cookie（整串粘贴，自动识别）']],
-  Pan115: [['pan115Cookie', '115 登录 Cookie（整串粘贴，自动识别 UID/CID/SEID）']],
-  Tianyi: [['tianyiCookie', '天翼登录 Cookie（整串粘贴，自动识别 COOKIE_LOGIN_USER）']],
+  C139: [['c139Cookie', '移动云盘登录 Cookie（整串粘贴，自动识别）', 'textarea']],
+  Pan115: [['pan115Cookie', '115 登录 Cookie（整串粘贴，自动识别 UID/CID/SEID）', 'textarea']],
+  Tianyi: [['tianyiCookie', '天翼登录 Cookie（整串粘贴，自动识别 COOKIE_LOGIN_USER）', 'textarea']],
   PikPak: [
     ['pikpakAccount', 'PikPak 账号（邮箱 / 手机号，账号密码登录用）'],
     ['pikpakPassword', 'PikPak 密码（只用于本次登录，不保存）', 'password'],
@@ -377,7 +377,7 @@ if (DEMO) {
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '0.0.13', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
+      version: '0.0.14', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
       viaGateway: true, webPasswordConfigured: false, standaloneNoPasswordWarning: false,
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
@@ -392,9 +392,9 @@ if (DEMO) {
       ],
     };
     if (path === 'update/check') return {
-      ok: true, currentVersion: '0.0.13', latestVersion: '0.0.13', hasUpdate: false,
+      ok: true, currentVersion: '0.0.14', latestVersion: '0.0.14', hasUpdate: false,
       releaseUrl: 'https://github.com/rrall1985/GeZi-downloader-fnos/releases',
-      message: '已是最新版本 v0.0.13（演示模式）',
+      message: '已是最新版本 v0.0.14（演示模式）',
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
@@ -752,7 +752,9 @@ function renderCredFields() {
   $('credFields').innerHTML = defs.map(([key, label, type]) => `
     <div class="field">
       <label for="f_${key}">${esc(label)}</label>
-      <input id="f_${key}" data-key="${key}" type="${type || 'text'}" autocomplete="off" class="input">
+      ${type === 'textarea'
+        ? `<textarea id="f_${key}" data-key="${key}" rows="3" autocomplete="off" class="input" placeholder="在此粘贴整串 Cookie"></textarea>`
+        : `<input id="f_${key}" data-key="${key}" type="${type || 'text'}" autocomplete="off" class="input">`}
     </div>`).join('');
   $('credHint').textContent = CRED_HINT[kind] || '';
   // 粘贴自动识别提示：夸克/UC 检查 __pus/__puus，迅雷从 Cookie 串提取字段
@@ -836,7 +838,7 @@ $('addAccountBtn').onclick = () => {
 $('cancelAccountBtn').onclick = () => $('accountForm').classList.add('hidden');
 $('saveAccountBtn').onclick = async () => {
   const body = { kind: $('accKind').value, label: $('accLabel').value };
-  $('credFields').querySelectorAll('input[data-key]').forEach(i => body[i.dataset.key] = i.value.trim());
+  $('credFields').querySelectorAll('[data-key]').forEach(i => body[i.dataset.key] = i.value.trim());
   try {
     // PikPak 填了账号+密码走账密登录端点（密码不落盘）；
     // 只填 refresh_token 走普通保存（后端粘贴识别）。
@@ -850,7 +852,7 @@ $('saveAccountBtn').onclick = async () => {
       }
       $('accountForm').classList.add('hidden');
       $('accLabel').value = '';
-      $('credFields').querySelectorAll('input').forEach(i => i.value = '');
+      $('credFields').querySelectorAll('[data-key]').forEach(i => i.value = '');
       island(res.message || 'PikPak 登录成功', 'success');
       await refreshAll();
       return;
@@ -861,7 +863,7 @@ $('saveAccountBtn').onclick = async () => {
     if (saved && saved.warning) island(saved.warning, 'error');
     $('accountForm').classList.add('hidden');
     $('accLabel').value = '';
-    $('credFields').querySelectorAll('input').forEach(i => i.value = '');
+    $('credFields').querySelectorAll('[data-key]').forEach(i => i.value = '');
     island('账号已保存（凭据加密存储）', 'success');
     await refreshAll();
   } catch (e) { island(e.message, 'error'); }
@@ -2631,7 +2633,7 @@ $('backupExportBtn').onclick = async () => {
   try {
     if (DEMO) {
       const blob = new Blob([JSON.stringify(
-        { demo: true, app: 'gezi-downloader', version: '0.0.13' }, null, 2)],
+        { demo: true, app: 'gezi-downloader', version: '0.0.14' }, null, 2)],
         { type: 'application/octet-stream' });
       downloadBlob(blob, 'gezi-backup-demo.bak');
       $('backupHint').textContent = '演示模式：已生成模拟备份文件';
@@ -2735,7 +2737,7 @@ function registerServiceWorker() {
   if (!/^https?:$/.test(location.protocol)) return;
   // 相对路径：作用域自动落在网关前缀 /app/gezi-downloader/（或独立端口 /）下；
   // 网关/HTTPS 限制导致注册失败时静默降级，不影响正常使用
-  navigator.serviceWorker.register('sw.js').catch(() => { /* 静默容错 */ });
+  navigator.serviceWorker.register('sw.js?v=0.0.14', { updateViaCache: 'none' }).catch(() => { /* 静默容错 */ });
 }
 let deferredInstallPrompt = null;
 addEventListener('beforeinstallprompt', (e) => {
