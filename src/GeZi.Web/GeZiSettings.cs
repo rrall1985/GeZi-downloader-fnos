@@ -17,7 +17,10 @@ namespace GeZi.Web;
 /// </summary>
 public sealed class GeZiSettings
 {
-    /// <summary>默认保存子目录（相对下载根 /downloads，空 = 根目录）。</summary>
+    /// <summary>
+    /// 默认保存目录存储值：旧相对路径 = 默认下载根内子目录（空 = 根）；
+    /// "@&lt;rootId&gt;/相对" = 已授权目录内子目录（见 DownloadRoots）。
+    /// </summary>
     public string DownloadSubdir { get; set; } = "";
 
     /// <summary>全局限速（字节/秒），0 = 不限速。</summary>
@@ -66,25 +69,33 @@ public sealed class GeZiSettings
     public GeZiSettings Clone() => (GeZiSettings)MemberwiseClone();
 
     /// <summary>校验并归一化；不合法抛 ArgumentException（消息可直接给前端）。</summary>
-    public void ValidateAndNormalize()
+    public void ValidateAndNormalize() => ValidateAndNormalize(false);
+
+    /// <summary>
+    /// allowUnavailableRoot：保存值与现存设置相同、但其授权根当前不可用
+    /// （取消授权/未重启生效）时放行，避免用户改不了其它设置；下载建
+    /// 任务时仍会明确报错。格式与穿越校验不放宽。
+    /// </summary>
+    public void ValidateAndNormalize(bool allowUnavailableRoot)
     {
-        DownloadSubdir = (DownloadSubdir ?? "").Trim().Trim('/');
-        if (DownloadSubdir.Contains("..") || Path.IsPathRooted(DownloadSubdir)
-            || DownloadSubdir.Contains('\\'))
-            throw new ArgumentException("下载子目录必须是下载根目录内的相对路径，不能包含 .. 或绝对路径");
-        // 归一化 "." 与空段（a/./b、a//b → a/b），与目录浏览的相对路径口径一致
-        DownloadSubdir = string.Join("/", DownloadSubdir.Split('/')
-            .Where(seg => seg.Length > 0 && seg != "."));
-        // 复用下载路径穿越校验（相对根目录解析）
-        DownloadManager.ResolveDownloadPath(DownloadSubdir);
-        // 已存在的子目录若是（或途经）指向根外的符号链接，拒绝保存，
-        // 否则下载会写出下载根；尚不存在的子目录允许保存，下载时再建。
-        string subFull = DownloadManager.ResolveDownloadPath(DownloadSubdir);
-        if (DownloadSubdir.Length > 0
-            && (Directory.Exists(subFull)
-                || new DirectoryInfo(subFull).LinkTarget != null))
-            DownloadDirBrowser.ResolveUnderRoot(
-                DownloadManager.DownloadRoot, DownloadSubdir);
+        // 输入可为旧相对路径、"@<rootId>/相对" 或 NAS 显示路径，
+        // 统一归一化回存储格式（"." 与空段清洗、".." 拒绝在内）。
+        var roots = DownloadManager.Roots;
+        var (rootId, relative) =
+            DownloadRoots.NormalizeInput(DownloadSubdir, roots);
+        DownloadSubdir = DownloadRoots.FormatStoredPath(rootId, relative);
+        var root = DownloadRoots.Find(roots, rootId);
+        if (root == null)
+        {
+            if (!allowUnavailableRoot)
+                throw DownloadRoots.RootUnavailable(rootId);
+        }
+        else
+        {
+            // 锁在对应根内解析：已存在的子目录若是（或途经）指向根外
+            // 的符号链接拒绝保存；尚不存在的子目录允许，下载时再建。
+            DownloadDirBrowser.ResolveUnderRoot(root.ContainerPath, relative);
+        }
 
         if (MaxBytesPerSecond < 0)
             throw new ArgumentException("全局限速不能为负数");
@@ -120,6 +131,10 @@ public sealed class GeZiSettings
     public object ToDto() => new
     {
         downloadSubdir = DownloadSubdir,
+        // 输入框回填的可读 NAS 路径（保存时后端再映射回存储格式）；
+        // 根不可用时回退存储值本身，前端据此提示重新选择。
+        downloadSubdirDisplay = DownloadRoots.ToDisplayStoredPath(
+            DownloadSubdir, DownloadManager.Roots),
         maxBytesPerSecond = MaxBytesPerSecond,
         maxConcurrentTasks = MaxConcurrentTasks,
         defaultChunkCount = DefaultChunkCount,

@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -438,6 +439,241 @@ namespace GeZi.SelfTest
             finally
             {
                 Environment.SetEnvironmentVariable("GEZI_DOWNLOAD_ROOT", oldRoot);
+            }
+
+            // ── 多根保存目录（0.0.7）：授权根解析/穿越/旧格式兼容 ──
+            string authRoot = Path.Combine(_tmp, "auth-root");
+            Directory.CreateDirectory(Path.Combine(authRoot, "电影", "4K"));
+            File.WriteAllText(Path.Combine(authRoot, "电影", "a.mkv"), "x");
+            if (linksOk)
+            {
+                try
+                {
+                    Directory.CreateSymbolicLink(
+                        Path.Combine(authRoot, "escape"), outside);
+                    File.CreateSymbolicLink(
+                        Path.Combine(authRoot, "电影", "evil.mkv"),
+                        Path.Combine(outside, "evil.mkv"));
+                    File.WriteAllText(Path.Combine(outside, "evil.mkv"), "x");
+                }
+                catch { linksOk = false; }
+            }
+
+            // 存储格式拆分：旧相对 / @id/相对 / @id 根 / @default / 非法
+            Check("roots.parse_legacy",
+                DownloadRoots.ParseStoredPath("电影/2026") == ("default", "电影/2026")
+                && DownloadRoots.ParseStoredPath("") == ("default", "")
+                && DownloadRoots.ParseStoredPath(null) == ("default", ""));
+            Check("roots.parse_authorized",
+                DownloadRoots.ParseStoredPath("@abcd1234/电影")
+                    == ("abcd1234", "电影")
+                && DownloadRoots.ParseStoredPath("@abcd1234") == ("abcd1234", "")
+                && DownloadRoots.ParseStoredPath("@abcd1234/") == ("abcd1234", "")
+                && DownloadRoots.ParseStoredPath("@default/电影")
+                    == ("default", "电影"));
+            Check("roots.parse_invalid_rejected",
+                ThrowsArg(() => DownloadRoots.ParseStoredPath("@../etc"))
+                && ThrowsArg(() => DownloadRoots.ParseStoredPath("@bad id/x"))
+                && ThrowsArg(() => DownloadRoots.ParseStoredPath("@/x"))
+                && ThrowsArg(() => DownloadRoots.ParseStoredPath(@"电影\4K")));
+            Check("roots.format_stored",
+                DownloadRoots.FormatStoredPath("default", "电影") == "电影"
+                && DownloadRoots.FormatStoredPath("default", "") == ""
+                && DownloadRoots.FormatStoredPath("abcd1234", "电影")
+                    == "@abcd1234/电影"
+                && DownloadRoots.FormatStoredPath("abcd1234", "") == "@abcd1234");
+            Check("roots.clean_relative",
+                DownloadRoots.CleanRelative("a/./b//c/") == "a/b/c"
+                && ThrowsArg(() => DownloadRoots.CleanRelative("a/../b")));
+
+            // 授权 JSON 解析：合法/去重/非法条目跳过/坏 JSON 不崩
+            string authJson = "[{\"id\":\"abcd1234\",\"host\":\"/vol2/电影库\","
+                + "\"container\":" + JsonSerializer.Serialize(authRoot) + "},"
+                + "{\"id\":\"abcd1234\",\"host\":\"/vol2/重复\"},"
+                + "{\"id\":\"default\",\"host\":\"/vol2/冒充默认\"},"
+                + "{\"id\":\"bad id\",\"host\":\"/vol2/x\"},"
+                + "{\"id\":\"eeee5555\",\"host\":\"relative/path\"},"
+                + "{\"id\":\"ffff6666\",\"host\":\"/vol3/未挂载\"}]";
+            var parsed = DownloadRoots.ParseAuthorizedJson(authJson);
+            Check("roots.parse_json_filters",
+                parsed.Count == 2
+                && parsed[0].Id == "abcd1234" && parsed[0].Host == "/vol2/电影库"
+                && parsed[1].Container == "/mnt/gezi-auth/ffff6666",
+                string.Join(",", parsed.Select(x => x.Id)));
+            Check("roots.parse_json_garbage",
+                DownloadRoots.ParseAuthorizedJson("not json").Count == 0
+                && DownloadRoots.ParseAuthorizedJson("").Count == 0
+                && DownloadRoots.ParseAuthorizedJson("{}").Count == 0);
+
+            // 根列表：未挂载的授权根被过滤，默认根恒首位
+            var roots = DownloadRoots.GetRoots(root, "/vol1/downloads",
+                authJson, Directory.Exists);
+            Check("roots.list_filters_unmounted",
+                roots.Count == 2 && roots[0].IsDefault
+                && roots[1].Id == "abcd1234" && roots[1].Label == "电影库"
+                && roots[1].DisplayPath == "/vol2/电影库");
+
+            // 输入归一化：显示路径映射 / 最长前缀 / 旧相对 / 存储格式
+            Check("roots.normalize_display_path",
+                DownloadRoots.NormalizeInput("/vol2/电影库/电影", roots)
+                    == ("abcd1234", "电影")
+                && DownloadRoots.NormalizeInput("/vol2/电影库", roots)
+                    == ("abcd1234", "")
+                && DownloadRoots.NormalizeInput("/vol1/downloads/音乐", roots)
+                    == ("default", "音乐"));
+            var nestedRoots = new List<DownloadRootInfo>
+            {
+                new() { Id = "default", ContainerPath = root,
+                    DisplayPath = "/vol1/downloads", IsDefault = true },
+                new() { Id = "nested01", ContainerPath = authRoot,
+                    DisplayPath = "/vol1/downloads/电影库" },
+            };
+            Check("roots.normalize_longest_prefix",
+                DownloadRoots.NormalizeInput("/vol1/downloads/电影库/4K", nestedRoots)
+                    == ("nested01", "4K")
+                && DownloadRoots.NormalizeInput("音乐", roots) == ("default", "音乐")
+                && DownloadRoots.NormalizeInput("@abcd1234/电影", roots)
+                    == ("abcd1234", "电影"));
+
+            // 解析落点：授权根内 / 旧格式默认根 / 未建尾段词法拼接
+            Check("roots.resolve_authorized",
+                DownloadRoots.ResolveStoredPath("@abcd1234/电影", roots)
+                    == Path.GetFullPath(Path.Combine(authRoot, "电影"))
+                && DownloadRoots.ResolveStoredPath("@abcd1234", roots)
+                    == Path.GetFullPath(authRoot));
+            Check("roots.resolve_legacy_default",
+                DownloadRoots.ResolveStoredPath("音乐", roots)
+                    == Path.GetFullPath(Path.Combine(root, "音乐"))
+                && DownloadRoots.ResolveStoredPath("还没建/子目录", roots)
+                    == Path.GetFullPath(Path.Combine(root, "还没建", "子目录")));
+            Check("roots.resolve_display_input",
+                DownloadRoots.ResolveStoredPath("/vol2/电影库/电影/4K", roots)
+                    == Path.GetFullPath(Path.Combine(authRoot, "电影", "4K")));
+            // 穿越/未知根一律拒绝，不回退默认根
+            Check("roots.resolve_traversal_rejected",
+                ThrowsArg(() => DownloadRoots.ResolveStoredPath(
+                    "@abcd1234/../browse-outside", roots))
+                && ThrowsArg(() => DownloadRoots.ResolveStoredPath(
+                    "../browse-outside", roots))
+                && ThrowsArg(() => DownloadRoots.ResolveStoredPath(
+                    "@unknown1/电影", roots)));
+            if (linksOk)
+                Check("roots.resolve_symlink_escape_rejected",
+                    ThrowsArg(() => DownloadRoots.ResolveStoredPath(
+                        "@abcd1234/escape", roots))
+                    && ThrowsArg(() => DownloadRoots.ResolveStoredPath(
+                        "@abcd1234/escape/sub", roots)));
+
+            // 显示路径互转
+            Check("roots.display_roundtrip",
+                DownloadRoots.ToDisplayStoredPath("", roots) == ""
+                && DownloadRoots.ToDisplayStoredPath("@abcd1234/电影", roots)
+                    == "/vol2/电影库/电影"
+                && DownloadRoots.ToDisplayStoredPath("音乐", roots)
+                    == "/vol1/downloads/音乐"
+                && DownloadRoots.ToDisplayStoredPath("@unknown1/电影", roots)
+                    == "@unknown1/电影"
+                && DownloadRoots.ToDisplayContainerPath(
+                    Path.Combine(authRoot, "电影", "a.mkv"), roots)
+                    == "/vol2/电影库/电影/a.mkv");
+
+            // 浏览 DTO 根字段：有授权无 hint / 无授权给引导文案
+            var browseDto = DownloadDirBrowser.Browse(
+                authRoot, "/vol2/电影库", "电影", "电影库");
+            DownloadRoots.AddRootFields(browseDto, roots, roots[1], "电影");
+            Check("roots.browse_fields",
+                (string)browseDto["rootId"] == "abcd1234"
+                && (string)browseDto["storedPath"] == "@abcd1234/电影"
+                && (bool)browseDto["hasAuthorizedRoots"]
+                && (string)browseDto["authorizedHint"] == "");
+            var defaultOnly = DownloadRoots.GetRoots(
+                root, "/vol1/downloads", "[]", Directory.Exists);
+            var hintDto = new Dictionary<string, object>();
+            DownloadRoots.AddRootFields(hintDto, defaultOnly, defaultOnly[0], "");
+            Check("roots.no_authorized_hint",
+                !(bool)hintDto["hasAuthorizedRoots"]
+                && ((string)hintDto["authorizedHint"]).Contains("访问权限")
+                && ((string)hintDto["authorizedHint"]).Contains("重新启动"));
+
+            // 环境变量驱动的完整链路：Roots / ResolveDownloadPath / 设置 / 任务
+            string oldHost = Environment.GetEnvironmentVariable(
+                "GEZI_DOWNLOAD_ROOT_HOST");
+            string oldAuth = Environment.GetEnvironmentVariable(
+                "GEZI_AUTHORIZED_ROOTS_JSON");
+            try
+            {
+                Environment.SetEnvironmentVariable("GEZI_DOWNLOAD_ROOT", root);
+                Environment.SetEnvironmentVariable(
+                    "GEZI_DOWNLOAD_ROOT_HOST", "/vol1/downloads");
+                Environment.SetEnvironmentVariable(
+                    "GEZI_AUTHORIZED_ROOTS_JSON", authJson);
+                Check("roots.env_roots_and_resolve",
+                    DownloadManager.Roots.Count == 2
+                    && DownloadManager.ResolveDownloadPath("@abcd1234/电影")
+                        == Path.GetFullPath(Path.Combine(authRoot, "电影"))
+                    && DownloadManager.ResolveDownloadPath("音乐")
+                        == Path.GetFullPath(Path.Combine(root, "音乐")));
+
+                var authSettings = new GeZiSettings
+                    { DownloadSubdir = "@abcd1234/电影" };
+                authSettings.ValidateAndNormalize();
+                var displaySettings = new GeZiSettings
+                    { DownloadSubdir = "/vol2/电影库/纪录片" };
+                displaySettings.ValidateAndNormalize();
+                var legacySettings = new GeZiSettings
+                    { DownloadSubdir = "音乐" };
+                legacySettings.ValidateAndNormalize();
+                Check("roots.settings_normalize",
+                    authSettings.DownloadSubdir == "@abcd1234/电影"
+                    && displaySettings.DownloadSubdir == "@abcd1234/纪录片"
+                    && legacySettings.DownloadSubdir == "音乐");
+                Check("roots.settings_unknown_root",
+                    ThrowsArg(() => new GeZiSettings
+                        { DownloadSubdir = "@unknown1/电影" }
+                        .ValidateAndNormalize()));
+                var revokedSettings = new GeZiSettings
+                    { DownloadSubdir = "@unknown1/电影" };
+                revokedSettings.ValidateAndNormalize(allowUnavailableRoot: true);
+                Check("roots.settings_revoked_unchanged_allowed",
+                    revokedSettings.DownloadSubdir == "@unknown1/电影");
+                if (linksOk)
+                    Check("roots.settings_symlink_escape_rejected",
+                        ThrowsArg(() => new GeZiSettings
+                            { DownloadSubdir = "@abcd1234/escape" }
+                            .ValidateAndNormalize()));
+
+                // 任务路径：授权根内文件可解析且显示 NAS 路径，链接逃逸拒绝
+                var authJob = new DownloadJob
+                {
+                    Id = "authjob", Name = "a.mkv",
+                    DestDir = "@abcd1234/电影", Status = "completed",
+                };
+                bool jobOk = DownloadManager.TryResolveJobPath(
+                    authJob, out string jobFull, out _);
+                Check("roots.job_path_authorized",
+                    jobOk && jobFull == Path.GetFullPath(
+                        Path.Combine(authRoot, "电影", "a.mkv"))
+                    && DownloadManager.ToDisplayPath(jobFull)
+                        == "/vol2/电影库/电影/a.mkv");
+                if (linksOk)
+                {
+                    var evilJob = new DownloadJob
+                    {
+                        Id = "eviljob", Name = "evil.mkv",
+                        DestDir = "@abcd1234/电影", Status = "completed",
+                    };
+                    Check("roots.job_symlink_escape_rejected",
+                        !DownloadManager.TryResolveJobPath(
+                            evilJob, out _, out _));
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("GEZI_DOWNLOAD_ROOT", oldRoot);
+                Environment.SetEnvironmentVariable(
+                    "GEZI_DOWNLOAD_ROOT_HOST", oldHost);
+                Environment.SetEnvironmentVariable(
+                    "GEZI_AUTHORIZED_ROOTS_JSON", oldAuth);
             }
         }
     }

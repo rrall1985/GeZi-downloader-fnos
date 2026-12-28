@@ -138,6 +138,9 @@ public static class DownloadDirBrowser
         catch { return false; }
     }
 
+    /// <summary>路径的真实位置（跟随符号链接）；断链/异常返回 ""。</summary>
+    public static string RealPath(string path) => ResolveFinalTarget(path);
+
     /// <summary>解析符号链接的最终目标；非链接返回自身全路径，断链返回 ""。</summary>
     private static string ResolveFinalTarget(string path)
     {
@@ -176,11 +179,12 @@ public static class DownloadDirBrowser
         return rel.Length == 0 ? root : root.TrimEnd('/') + "/" + rel;
     }
 
-    /// <summary>面包屑段：首段为下载根（path=""），其后逐级累积。</summary>
-    public static List<object> Breadcrumbs(string relative)
+    /// <summary>面包屑段：首段为当前根（path=""），其后逐级累积。</summary>
+    public static List<object> Breadcrumbs(string relative, string rootName = "下载目录")
     {
         string rel = NormalizeRelative(relative);
-        var crumbs = new List<object> { new { name = "下载目录", path = "" } };
+        var crumbs = new List<object>
+            { new { name = string.IsNullOrEmpty(rootName) ? "下载目录" : rootName, path = "" } };
         if (rel.Length == 0) return crumbs;
         string acc = "";
         foreach (string seg in rel.Split('/'))
@@ -205,7 +209,8 @@ public static class DownloadDirBrowser
     /// 指向根外的符号链接目录仍列出但 accessible=false（前端置灰，
     /// 强行进入会被 ResolveUnderRoot 拒绝）；断链同样不可进入。
     /// </summary>
-    public static object Browse(string root, string displayRoot, string relative)
+    public static Dictionary<string, object> Browse(
+        string root, string displayRoot, string relative, string rootName = "下载目录")
     {
         string rel = NormalizeRelative(relative);
         string full = ResolveUnderRoot(root, rel);
@@ -252,16 +257,16 @@ public static class DownloadDirBrowser
             });
         }
 
-        return new
+        return new Dictionary<string, object>
         {
-            ok = true,
-            path = rel,
-            parent = ParentOf(rel),
-            breadcrumbs = Breadcrumbs(rel),
-            displayPath = DisplayPath(displayRoot, rel),
-            writable = IsWritable(full),
-            truncated = dirs.Length > MaxEntries,
-            entries,
+            ["ok"] = true,
+            ["path"] = rel,
+            ["parent"] = ParentOf(rel),
+            ["breadcrumbs"] = Breadcrumbs(rel, rootName),
+            ["displayPath"] = DisplayPath(displayRoot, rel),
+            ["writable"] = IsWritable(full),
+            ["truncated"] = dirs.Length > MaxEntries,
+            ["entries"] = entries,
         };
     }
 
@@ -269,7 +274,7 @@ public static class DownloadDirBrowser
     /// 在相对父目录下新建子文件夹。父目录必须已存在且在根内；
     /// 同名目录/文件/链接已存在时中文报错；建后复验真实路径仍在根内。
     /// </summary>
-    public static object CreateFolder(string root, string displayRoot,
+    public static Dictionary<string, object> CreateFolder(string root, string displayRoot,
         string parentRelative, string nameInput)
     {
         string parentRel = NormalizeRelative(parentRelative);
@@ -297,13 +302,13 @@ public static class DownloadDirBrowser
         string childRel = parentRel.Length == 0 ? name : parentRel + "/" + name;
         // 建后复验：防并发把目标换成指向根外的链接
         ResolveUnderRoot(root, childRel);
-        return new
+        return new Dictionary<string, object>
         {
-            ok = true,
-            name,
-            path = childRel,
-            parent = parentRel,
-            displayPath = DisplayPath(displayRoot, childRel),
+            ["ok"] = true,
+            ["name"] = name,
+            ["path"] = childRel,
+            ["parent"] = parentRel,
+            ["displayPath"] = DisplayPath(displayRoot, childRel),
         };
     }
 }

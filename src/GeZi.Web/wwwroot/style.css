@@ -680,6 +680,27 @@ a.btn { text-decoration: none; }
 .dir-item { cursor: pointer; }
 .dir-item.inaccessible { cursor: default; opacity: .55; }
 .dir-item .dir-tag { color: var(--warning); font-size: 12px; flex: none; }
+.dir-roots { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.dir-root-btn {
+  font: inherit; font-size: 13px; text-align: left;
+  border: 1px solid var(--border); background: var(--surface-alt);
+  color: var(--text-primary); border-radius: 8px; padding: 6px 10px; cursor: pointer;
+  max-width: 100%;
+}
+.dir-root-btn:hover { border-color: var(--primary); }
+.dir-root-btn.active {
+  border-color: var(--primary); color: var(--primary); font-weight: 600;
+  background: var(--primary-light);
+}
+.dir-root-btn .dir-root-path {
+  display: block; font-size: 11px; font-weight: 400; color: var(--text-tertiary);
+  word-break: break-all;
+}
+.dir-auth-hint {
+  font-size: 12px; color: var(--text-secondary);
+  background: var(--surface-alt);
+  border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; line-height: 1.6;
+}
 .dir-mkdir-row { display: flex; gap: 8px; margin-top: 12px; }
 .dir-mkdir-row .input { flex: 1; min-width: 0; height: 36px; }
 .dir-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }

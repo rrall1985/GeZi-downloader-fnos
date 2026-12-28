@@ -15,4 +15,9 @@ if [ -n "${TRIM_APPDEST:-}" ] && [ -d "$IMG_DIR" ]; then
   fi
 fi
 
+# 同步「访问权限」授权目录到 compose 挂载（多根保存目录；失败不阻断）
+AUTH_SCRIPT="$(dirname "$0")/gezi_auth_roots.sh"
+[ -f "$AUTH_SCRIPT" ] || AUTH_SCRIPT="/var/apps/${TRIM_APPNAME:-gezi-downloader}/cmd/gezi_auth_roots.sh"
+[ -f "$AUTH_SCRIPT" ] && bash "$AUTH_SCRIPT" || true
+
 exit 0

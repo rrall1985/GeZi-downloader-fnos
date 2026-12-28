@@ -13,6 +13,7 @@ using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.DownloadEngine.Framework;
 using GeZi.DownloadEngine.Resume;
+using GeZi.DownloadEngine.Transport;
 using GeZi.DownloadEngine.Storage;
 using GeZi.Providers;
 using GeZi.Providers.Shared;
@@ -318,24 +319,21 @@ public sealed partial class DownloadManager
         }
     }
 
+    /// <summary>
+    /// 全部可保存根：默认下载根 + 已授权且容器内已挂载的 NAS 目录
+    /// （见 DownloadRoots）。每次现读环境变量/文件系统。
+    /// </summary>
+    public static List<DownloadRootInfo> Roots
+        => DownloadRoots.GetRoots(DownloadRoot, DownloadRootDisplay);
+
+    /// <summary>
+    /// 解析保存目录存储值（旧相对路径 / "@&lt;rootId&gt;/相对" / NAS 显示
+    /// 路径）为容器内真实绝对路径，锁在对应根内（穿越与符号链接逃逸
+    /// 一律拒绝）。设置 DownloadSubdir 与任务 DestDir 共用此入口，
+    /// 旧任务的相对 DestDir 行为不变。
+    /// </summary>
     public static string ResolveDownloadPath(string relative)
-    {
-        string root = DownloadRoot;
-        string full;
-        try
-        {
-            full = string.IsNullOrWhiteSpace(relative)
-                ? root
-                : Path.GetFullPath(Path.Combine(root, relative.TrimStart('/')));
-        }
-        catch
-        {
-            throw new ArgumentException("下载目录不合法");
-        }
-        if (full != root && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            throw new UnauthorizedAccessException("禁止访问下载目录之外的路径");
-        return full;
-    }
+        => DownloadRoots.ResolveStoredPath(relative, Roots);
 
     /// <summary>
     /// 宿主机视角的下载根（compose 用 TRIM_DATA_SHARE_PATHS 注入
@@ -357,22 +355,16 @@ public sealed partial class DownloadManager
         }
     }
 
-    /// <summary>容器内绝对路径 -> 显示路径（换宿主机根前缀）。</summary>
+    /// <summary>容器内绝对路径 -> NAS 显示路径（按所属根换宿主机前缀）。</summary>
     internal static string ToDisplayPath(string containerPath)
-    {
-        if (string.IsNullOrEmpty(containerPath)) return "";
-        string root = DownloadRoot;
-        string displayRoot = DownloadRootDisplay;
-        if (containerPath == root) return displayRoot;
-        if (containerPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            return displayRoot + containerPath.Substring(root.Length);
-        return containerPath;
-    }
+        => string.IsNullOrEmpty(containerPath)
+            ? ""
+            : DownloadRoots.ToDisplayContainerPath(containerPath, Roots);
 
     /// <summary>
     /// 解析任务文件在容器内的绝对路径，带穿越防护：
-    /// DestDir 必须落在下载根内、Name 必须是纯文件名、
-    /// 最终路径（含符号链接目标）不得逃出下载根。
+    /// DestDir 必须落在所属保存根内、Name 必须是纯文件名、
+    /// 最终路径（含符号链接目标）不得逃出所属根。
     /// </summary>
     internal static bool TryResolveJobPath(DownloadJob job, out string fullPath, out string error)
     {
@@ -388,16 +380,28 @@ public sealed partial class DownloadManager
             return false;
         }
         string dir;
-        try { dir = ResolveDownloadPath(job.DestDir); }
-        catch (Exception ex) { error = ex.Message; return false; }
-        string root = DownloadRoot;
-        string full = Path.GetFullPath(Path.Combine(dir, name));
-        if (full != root && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        string root;
+        try
         {
-            error = "禁止访问下载目录之外的路径";
+            dir = ResolveDownloadPath(job.DestDir);
+            // 任务所属根的真实路径：文件与链接目标都必须锁在此根内
+            var roots = Roots;
+            var (rootId, _) = DownloadRoots.NormalizeInput(job.DestDir, roots);
+            var rootInfo = DownloadRoots.Find(roots, rootId);
+            root = rootInfo == null
+                ? ""
+                : DownloadDirBrowser.RealPath(rootInfo.ContainerPath);
+            if (root.Length == 0)
+                root = Path.GetFullPath(rootInfo?.ContainerPath ?? DownloadRoot);
+        }
+        catch (Exception ex) { error = ex.Message; return false; }
+        string full = Path.GetFullPath(Path.Combine(dir, name));
+        if (!DownloadDirBrowser.IsUnderRoot(root, full))
+        {
+            error = "禁止访问保存目录之外的路径";
             return false;
         }
-        // 符号链接逃逸：链接目标也必须在下载根内
+        // 符号链接逃逸：链接目标也必须在所属根内
         try
         {
             var info = new FileInfo(full);
@@ -406,10 +410,9 @@ public sealed partial class DownloadManager
                 var target = info.ResolveLinkTarget(returnFinalTarget: true);
                 string targetPath = target?.FullName ?? "";
                 if (targetPath.Length == 0
-                    || (targetPath != root
-                        && !targetPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+                    || !DownloadDirBrowser.IsUnderRoot(root, targetPath))
                 {
-                    error = "禁止访问下载目录之外的路径";
+                    error = "禁止访问保存目录之外的路径";
                     return false;
                 }
                 full = targetPath;
@@ -619,6 +622,15 @@ public sealed partial class DownloadManager
 
         if (string.IsNullOrWhiteSpace(relativeDir))
             relativeDir = Settings.DownloadSubdir;
+        // 归一化为存储格式（旧相对 / "@<rootId>/相对"）：手填 NAS 显示
+        // 路径在此映射到对应根，任务 DestDir 统一存存储格式；
+        // 根已取消授权时在此明确报错，不静默改存默认根。
+        var roots = Roots;
+        var (destRootId, destRelative) =
+            DownloadRoots.NormalizeInput(relativeDir, roots);
+        if (DownloadRoots.Find(roots, destRootId) == null)
+            throw DownloadRoots.RootUnavailable(destRootId);
+        relativeDir = DownloadRoots.FormatStoredPath(destRootId, destRelative);
         string destDir = ResolveDownloadPath(relativeDir);
         var provider = CreateProvider(kind, account, out var unsubscribe);
         if (!provider.IsLoggedIn)
@@ -779,6 +791,8 @@ public sealed partial class DownloadManager
     private void AttachDownload(DownloadJob job, DownloadLink link, string destDirAbs, int chunks)
     {
         var settings = Settings;
+        if (!Enum.TryParse<PanKind>(job.PanKind, true, out var kind))
+            kind = PanKind.Quark;
         var cfg = new DownloadConfiguration
         {
             ChunkCount = chunks,
@@ -786,10 +800,26 @@ public sealed partial class DownloadManager
             StorageMode = StorageMode.Shared,
             MaxTryAgainOnFailover = 2,
             ResumeStore = FileResumeStore.Instance,
-            SourceKey = job.Size + "|" + (int)Enum.Parse<PanKind>(job.PanKind) + "|" + job.FileFid,
-            TrustExpectedHash = DownloadSizing.TrustsExpectedHash(
-                (int)Enum.Parse<PanKind>(job.PanKind)),
+            SourceKey = job.Size + "|" + (int)kind + "|" + job.FileFid,
+            TrustExpectedHash = DownloadSizing.TrustsExpectedHash((int)kind),
         };
+        // 🚨 直链请求头（修 412）：此前 Web 层直建 DownloadConfiguration，
+        // 从未填 RequestConfiguration，探测/分片只带默认 UA「GeZi/x.y.z」、
+        // 无 Cookie/Referer/Origin —— 夸克/UC 直链有防盗链，缺账号 Cookie
+        // 服务端直接回 412（LinkExporter 实测注释）。上游 WPF 走
+        // FusionDownloader.BuildOptions + DownloadCookie 注入同一组头，
+        // 这里按 PanKind 对齐。续传共用本方法，同样生效。
+        // Cookie 只进内存中的请求配置：不落盘、不进 DTO、日志只记有无。
+        string cookie = DownloadCookieFor(job, kind);
+        ApplyPanHeaders(cfg, kind, cookie);
+        if ((kind == PanKind.Quark || kind == PanKind.Uc)
+            && string.IsNullOrEmpty(cookie))
+            WebLog.Instance.Warn("download",
+                $"任务缺少账号 Cookie，直链可能被拒（412）id={job.Id} kind={kind}，请重新登录");
+        if (PanClientProfile.For(kind).UseOpenSsl
+            && !OpenSslChunkTransport.Instance.IsAvailable)
+            WebLog.Instance.Warn("download",
+                $"OpenSSL 通道不可用，UC 下载降级默认通道 id={job.Id}");
         if (settings.MaxBytesPerSecond > 0)
             cfg.MaximumBytesPerSecond = settings.MaxBytesPerSecond;
         DownloadConfiguration.SetGlobalRateLimit(settings.MaxBytesPerSecond);
@@ -827,7 +857,7 @@ public sealed partial class DownloadManager
             else if (e.Error != null)
             {
                 job.Status = "error";
-                job.Error = e.Error.Message;
+                job.Error = ApiErrorText.DownloadError(e.Error);
             }
             else
             {
@@ -852,6 +882,91 @@ public sealed partial class DownloadManager
         job.Download = dl;
         job.Started = false;
         _ = RunJobAsync(job, dl);
+    }
+
+    /// <summary>
+    /// 夸克/UC 直链要带的账号 Cookie（阿里/迅雷是 OSS 预签名直链，
+    /// 不带 Cookie，返回空）。优先账号记录（取链后凭据续期已回写，
+    /// AttachDownload 时读到的就是最新值）；记录为空时退回 provider
+    /// 当前快照兜底。返回值只许进请求头，绝不记日志/落盘/进 DTO。
+    /// </summary>
+    private string DownloadCookieFor(DownloadJob job, PanKind kind)
+    {
+        if (kind != PanKind.Quark && kind != PanKind.Uc)
+            return "";
+        try
+        {
+            var cred = _state?.FindAccount(job.AccountId)?.ToCredential();
+            string cookie = kind == PanKind.Quark ? cred?.QuarkCookie : cred?.UcCookie;
+            if (!string.IsNullOrEmpty(cookie))
+                return cookie;
+            var snap = CredentialSnapshot.FromProvider(job.Provider);
+            return (kind == PanKind.Quark ? snap?.QuarkCookie : snap?.UcCookie) ?? "";
+        }
+        catch
+        {
+            // 取不到 Cookie 不阻断建任务：服务端若拒，错误文案会引导重新登录
+            return "";
+        }
+    }
+
+    // WebHeaderCollection 受限头：只能走 RequestConfiguration 强类型属性，
+    // 直接 Headers[...] 赋值会抛 ArgumentException（Accept 同理，见
+    // FusionDownloader.BuildOptions 的注释）。
+    private static readonly HashSet<string> RestrictedHeaders =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Accept", "Connection", "Content-Length", "Content-Type", "Date",
+            "Expect", "Host", "If-Modified-Since", "Proxy-Connection", "Range",
+            "Referer", "Transfer-Encoding", "User-Agent",
+            // 由本函数统一注入，不让公共头覆盖
+            "Cookie", "Origin",
+        };
+
+    /// <summary>
+    /// 按网盘档案给下载配置注入直链请求头，与上游
+    /// FusionDownloader.BuildOptions 同口径：DownloadUserAgent / Referer /
+    /// Origin / CommonHeaders（剔除 ForbiddenHeaders 与受限头）；
+    /// 夸克/UC 填账号 Cookie，阿里/迅雷明确不填；UC（UseOpenSsl）
+    /// 切 OpenSslChunkTransport（原生库不可用时降级默认通道）。
+    /// 纯函数（不读状态、不记日志），供 SelfTest 回归断言。
+    /// </summary>
+    internal static void ApplyPanHeaders(DownloadConfiguration cfg, PanKind kind, string cookie)
+    {
+        if (cfg == null) return;
+        var profile = PanClientProfile.For(kind);
+        var request = cfg.RequestConfiguration ?? new RequestConfiguration();
+        cfg.RequestConfiguration = request;
+
+        if (!string.IsNullOrEmpty(profile.DownloadUserAgent))
+            request.UserAgent = profile.DownloadUserAgent;
+        if (!string.IsNullOrEmpty(profile.Referer))
+            request.Referer = profile.Referer;
+        // 下载数据面 Accept 与取链的 application/json 不同，上游固定 */*
+        request.Accept = "*/*";
+        if (!string.IsNullOrEmpty(profile.Origin))
+            request.Headers["Origin"] = profile.Origin;
+
+        if (profile.CommonHeaders != null)
+        {
+            foreach (var kv in profile.CommonHeaders)
+            {
+                if (string.IsNullOrEmpty(kv.Key)) continue;
+                if (profile.ForbiddenHeaders != null
+                    && profile.ForbiddenHeaders.Contains(kv.Key)) continue;
+                if (RestrictedHeaders.Contains(kv.Key)) continue;
+                request.Headers[kv.Key] = kv.Value;
+            }
+        }
+
+        if ((kind == PanKind.Quark || kind == PanKind.Uc)
+            && !string.IsNullOrEmpty(cookie))
+            request.Headers["Cookie"] = cookie;
+        else
+            request.Headers.Remove("Cookie");
+
+        if (profile.UseOpenSsl && OpenSslChunkTransport.Instance.IsAvailable)
+            cfg.Transport = OpenSslChunkTransport.Instance;
     }
 
 
@@ -890,7 +1005,7 @@ public sealed partial class DownloadManager
             if (job.Status != "completed")
             {
                 job.Status = "error";
-                job.Error = ex.Message;
+                job.Error = ApiErrorText.DownloadError(ex);
             }
             job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }
@@ -1054,7 +1169,7 @@ public sealed partial class DownloadManager
             unsubscribe();
             provider.Dispose();
             job.Status = "error";
-            job.Error = "续传取链失败：" + ex.Message;
+            job.Error = "续传取链失败：" + ApiErrorText.DownloadError(ex);
             job.FinishedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             PersistJob(job, force: true);
             return (false, job.Error);

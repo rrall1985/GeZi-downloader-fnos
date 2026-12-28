@@ -224,6 +224,7 @@ namespace GeZi.SelfTest
         Run("dl_transport_pool_limit", TestDlTransportPoolLimit);
         Run("dl_transport_timeout", TestDlTransportTimeout);
         Run("dl_probe", TestDlProbe);
+        Run("pan_download_headers", TestPanDownloadHeaders);
         Run("dl_engine_single_multi", TestDlEngineSingleMulti);
         Run("dl_engine_ignore_range", TestDlEngineIgnoreRange);
         Run("dl_engine_link_refresh", TestDlEngineLinkRefresh);

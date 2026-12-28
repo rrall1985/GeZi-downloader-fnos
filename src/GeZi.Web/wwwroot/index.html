@@ -269,7 +269,7 @@
         <h2 class="settings-title">网络与下载</h2>
 
         <div class="set-row">
-          <div class="set-label">默认保存子目录<span>相对 NAS 下载目录，留空为下载目录根；可点「浏览…」选择，也可手填</span></div>
+          <div class="set-label">默认保存目录<span>点「浏览…」可选默认下载目录或已授权的其他 NAS 目录；也可手填相对子目录或 NAS 完整路径，留空为下载目录根</span></div>
           <div class="inline-row set-dir">
             <input id="setDownloadSubdir" class="input" type="text" placeholder="留空 = 下载目录根" autocomplete="off">
             <button id="browseDirBtn" class="btn secondary" type="button">浏览…</button>
@@ -596,6 +596,8 @@
       <h2>选择保存目录</h2>
       <button class="modal-close" id="closeDirBtn" title="关闭">×</button>
     </div>
+    <div class="dir-roots" id="dirRoots"></div>
+    <div class="dir-auth-hint hidden" id="dirAuthHint"></div>
     <div class="breadcrumb" id="dirCrumbs"></div>
     <div class="path-label">当前目录（NAS 路径）</div>
     <div class="path-value" id="dirDisplayPath">—</div>
@@ -605,7 +607,7 @@
       <button id="dirMkdirBtn" class="btn secondary" type="button">新建文件夹</button>
     </div>
     <div class="dir-foot">
-      <button id="dirUpBtn" class="btn ghost" type="button">返回上级</button>
+      <button id="dirUpBtn" class="btn ghost" type="button" title="已在当前目录根时不可用，可在上方切换根目录">返回上级</button>
       <span class="dl-spacer"></span>
       <button id="cancelDirBtn" class="btn ghost" type="button">取消</button>
       <button id="confirmDirBtn" class="btn solid" type="button">选择此目录</button>

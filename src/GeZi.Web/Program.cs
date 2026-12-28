@@ -183,7 +183,7 @@ provider.Mappings[".js"] = "application/javascript; charset=utf-8";
 app.UseDefaultFiles(new DefaultFilesOptions { DefaultFileNames = { "index.html" } });
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = provider });
 
-string Version = "0.0.6";
+string Version = "0.0.7";
 
 app.MapGet("/api/status", (HttpContext ctx, GeZiState state, DownloadManager mgr) => Results.Ok(new
 {
@@ -460,15 +460,28 @@ app.MapPut("/api/settings", async (HttpContext ctx, GeZiState state, DownloadMan
 });
 
 
-// ── 设置页保存目录浏览/新建（锁在下载根内，见 DownloadDirBrowser） ──
-// path 为相对子路径（空 = 下载根）；返回一级子目录、面包屑、上级与宿主视图路径
+// ── 设置页保存目录浏览/新建（多根，锁在所选根内） ──
+// root = 根 id（缺省 default；授权根 id 见 DownloadRoots），
+// path = 该根内相对子路径（空 = 根目录）；root 缺省时 path 也可直接
+// 传存储格式 "@<rootId>/相对" 或 NAS 显示路径。返回一级子目录、面包屑、上级、宿主
+// 视图路径、roots 列表与当前根信息；无授权根时 authorizedHint 给引导。
 app.MapGet("/api/settings/browse", (HttpContext ctx) =>
 {
     try
     {
-        return Results.Ok(DownloadDirBrowser.Browse(
-            DownloadManager.DownloadRoot, DownloadManager.DownloadRootDisplay,
-            ctx.Request.Query["path"].ToString()));
+        var roots = DownloadManager.Roots;
+        string rootId = ctx.Request.Query["root"].ToString().Trim();
+        string path = ctx.Request.Query["path"].ToString();
+        if (rootId.Length == 0)
+            (rootId, path) = DownloadRoots.NormalizeInput(path, roots);
+        var root = DownloadRoots.Find(roots, rootId)
+            ?? throw DownloadRoots.RootUnavailable(rootId);
+        var dto = DownloadDirBrowser.Browse(
+            root.ContainerPath, root.DisplayPath, path,
+            root.IsDefault ? "下载目录" : root.Label);
+        DownloadRoots.AddRootFields(dto, roots, root,
+            DownloadDirBrowser.NormalizeRelative(path));
+        return Results.Ok(dto);
     }
     catch (Exception ex) { return ApiError(ex); }
 });
@@ -478,10 +491,19 @@ app.MapPost("/api/settings/mkdir", async (HttpContext ctx) =>
     try
     {
         var body = await JsonDocument.ParseAsync(ctx.Request.Body);
-        var root = body.RootElement;
+        var rootEl = body.RootElement;
+        var roots = DownloadManager.Roots;
+        string rootId = GetStr(rootEl, "root").Trim();
+        string path = GetStr(rootEl, "path");
+        if (rootId.Length == 0)
+            (rootId, path) = DownloadRoots.NormalizeInput(path, roots);
+        var root = DownloadRoots.Find(roots, rootId)
+            ?? throw DownloadRoots.RootUnavailable(rootId);
         var created = DownloadDirBrowser.CreateFolder(
-            DownloadManager.DownloadRoot, DownloadManager.DownloadRootDisplay,
-            GetStr(root, "path"), GetStr(root, "name"));
+            root.ContainerPath, root.DisplayPath,
+            path, GetStr(rootEl, "name"));
+        DownloadRoots.AddRootFields(created, roots, root,
+            (string)created["path"]);
         WebLog.Instance.Info("settings", "已新建保存子目录");
         return Results.Ok(created);
     }

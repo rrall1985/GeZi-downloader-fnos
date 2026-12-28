@@ -1,5 +1,12 @@
 #!/bin/bash
 
 ### This script is called after the user change environment variables in application setting page.
+### 应用设置（含访问权限授权）变更后：把授权目录同步进 compose 挂载，
+### 用户停止并重新启动应用后新挂载生效（保存目录选择器出现授权目录）。
+
+# 同步「访问权限」授权目录到 compose 挂载（多根保存目录；失败不阻断）
+AUTH_SCRIPT="$(dirname "$0")/gezi_auth_roots.sh"
+[ -f "$AUTH_SCRIPT" ] || AUTH_SCRIPT="/var/apps/${TRIM_APPNAME:-gezi-downloader}/cmd/gezi_auth_roots.sh"
+[ -f "$AUTH_SCRIPT" ] && bash "$AUTH_SCRIPT" || true
 
 exit 0

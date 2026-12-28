@@ -10,6 +10,11 @@ services:
       GEZI_DOWNLOAD_ROOT: /downloads
       # 宿主机下载目录（仅用于界面显示 NAS 完整路径，不参与文件访问）
       GEZI_DOWNLOAD_ROOT_HOST: "${TRIM_DATA_SHARE_PATHS}"
+      # 已授权目录清单（应用设置→访问权限），由生命周期回调脚本按
+      # TRIM_DATA_ACCESSIBLE_PATHS 自动生成，勿手改标记区段内内容
+      # >>> gezi authorized roots env (auto-generated, do not edit) >>>
+      GEZI_AUTHORIZED_ROOTS_JSON: '[]'
+      # <<< gezi authorized roots env <<<
       # 网关 socket 权限（八进制）；默认 666（网关 www-data 与属主不同组，660 会 502；对齐属组后可改 660）
       GEZI_GATEWAY_SOCKET_MODE: "${gezi_gateway_socket_mode:-666}"
       GEZI_WEB_PASSWORD: "${gezi_web_password:-}"
@@ -18,4 +23,7 @@ services:
     volumes:
       - "${TRIM_PKGVAR}:/data:rw"
       - "${TRIM_DATA_SHARE_PATHS}:/downloads:rw"
+      # 已授权目录挂载（/mnt/gezi-auth/<id>），回调脚本自动生成，勿手改
+      # >>> gezi authorized roots volumes (auto-generated, do not edit) >>>
+      # <<< gezi authorized roots volumes <<<
       - "${TRIM_APPDEST}:/app/target:rw"

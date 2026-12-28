@@ -298,7 +298,13 @@ public sealed class GeZiState
             next.ProxyPassword = proxyPassword == null
                 ? _state.Settings.ProxyPassword
                 : SecretProtector.ProtectField(proxyPassword);
-            next.ValidateAndNormalize();
+            // 保存目录未改动但其授权根当前不可用时放行（见 GeZiSettings），
+            // 否则取消授权后连其它设置都改不了；改动过则严格校验。
+            bool subdirUnchanged = string.Equals(
+                (input.DownloadSubdir ?? "").Trim(),
+                (_state.Settings.DownloadSubdir ?? "").Trim(),
+                StringComparison.Ordinal);
+            next.ValidateAndNormalize(subdirUnchanged);
             _state.Settings = next;
             TrimHistoryLocked();
             Save();
