@@ -247,6 +247,101 @@ public static class DownloadRoots
         return (rootId, CleanRelative(relative));
     }
 
+    /// <summary>根目录列表视图的特殊 root id（浏览接口 root=__roots）。</summary>
+    public const string RootListId = "__roots";
+
+    /// <summary>
+    /// 地址栏输入解析（0.0.8，严格口径，不同于设置的旧兼容归一化）：
+    /// NAS 完整路径必须落在某个已授权根的显示路径之下，未匹配一律拒绝
+    /// 并引导授权（不再剥掉前导 '/' 当相对路径）；"@id/相对" 校验根存在；
+    /// 相对子目录按当前所在根解释（currentRootId 无效时回默认根）；
+    /// 空输入 = 当前根根目录。穿越段由 CleanRelative 拒绝。
+    /// </summary>
+    public static (string RootId, string Relative) ResolveAddressInput(
+        string input, IReadOnlyList<DownloadRootInfo> roots,
+        string currentRootId = null)
+    {
+        string s = (input ?? "").Trim();
+        if (s.Any(char.IsControl))
+            throw new ArgumentException("目录路径不合法：不能包含控制字符");
+        if (s.Contains('\\'))
+            throw new ArgumentException(
+                "目录路径不合法：请使用正斜杠 / 分隔，不要用反斜杠");
+        string current = Find(roots, currentRootId)?.Id ?? DefaultId;
+        if (s.Length == 0) return (current, "");
+        if (s.StartsWith("/", StringComparison.Ordinal))
+        {
+            DownloadRootInfo best = null;
+            string bestRel = null;
+            foreach (var root in roots ?? Array.Empty<DownloadRootInfo>())
+            {
+                string display = TrimDisplay(root.DisplayPath);
+                if (display.Length == 0) continue;
+                string rel = null;
+                if (s == display) rel = "";
+                else if (s.StartsWith(display + "/", StringComparison.Ordinal))
+                    rel = s.Substring(display.Length + 1);
+                if (rel != null && (best == null
+                    || display.Length > TrimDisplay(best.DisplayPath).Length))
+                {
+                    best = root;
+                    bestRel = rel;
+                }
+            }
+            if (best == null)
+                throw new ArgumentException(
+                    $"该目录未授权给本应用，不能选择：{s}。" + AuthorizedHint);
+            return (best.Id, CleanRelative(bestRel));
+        }
+        if (s[0] == '@')
+        {
+            var (rootId, relative) = ParseStoredPath(s);
+            if (Find(roots, rootId) == null) throw RootUnavailable(rootId);
+            return (rootId, CleanRelative(relative));
+        }
+        return (current, CleanRelative(s));
+    }
+
+    /// <summary>
+    /// 根目录列表视图 DTO（选择器在任一根层「返回上一层」到达）：
+    /// entries 为全部可保存根，前端点击进入对应根；isRootList 标识，
+    /// 此视图不可直接确认选择（须先进入某个根）。
+    /// </summary>
+    public static Dictionary<string, object> RootListDto(
+        IReadOnlyList<DownloadRootInfo> roots)
+    {
+        bool hasAuthorized = roots.Any(r => !r.IsDefault);
+        return new Dictionary<string, object>
+        {
+            ["ok"] = true,
+            ["isRootList"] = true,
+            ["rootId"] = RootListId,
+            ["root"] = null,
+            ["roots"] = roots.Select(r => r.ToDto()).ToList(),
+            ["hasAuthorizedRoots"] = hasAuthorized,
+            ["authorizedHint"] = hasAuthorized ? "" : AuthorizedHint,
+            ["path"] = "",
+            ["parent"] = null,
+            ["breadcrumbs"] = new List<object>
+                { new { name = "全部目录", path = "" } },
+            ["displayPath"] = "全部可保存目录",
+            ["storedPath"] = "",
+            ["writable"] = false,
+            ["truncated"] = false,
+            ["entries"] = roots.Select(r => (object)new
+            {
+                name = r.IsDefault ? "默认下载目录" : r.Label,
+                path = "",
+                rootId = r.Id,
+                displayPath = r.DisplayPath,
+                isDefault = r.IsDefault,
+                writable = true,
+                isSymlink = false,
+                accessible = true,
+            }).ToList(),
+        };
+    }
+
     /// <summary>按 id 找根；找不到返回 null。</summary>
     public static DownloadRootInfo Find(
         IReadOnlyList<DownloadRootInfo> roots, string rootId)
@@ -332,6 +427,7 @@ public static class DownloadRoots
         DownloadRootInfo current, string relative)
     {
         bool hasAuthorized = roots.Any(r => !r.IsDefault);
+        dto["isRootList"] = false;
         dto["rootId"] = current.Id;
         dto["root"] = current.ToDto();
         dto["roots"] = roots.Select(r => r.ToDto()).ToList();

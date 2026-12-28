@@ -701,6 +701,9 @@ a.btn { text-decoration: none; }
   background: var(--surface-alt);
   border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; line-height: 1.6;
 }
+.dir-addr-row { display: flex; gap: 8px; }
+.dir-addr-row .input { flex: 1; min-width: 0; height: 36px; font-size: 13px; }
+.dir-empty-actions { display: flex; gap: 8px; justify-content: center; margin-top: 10px; }
 .dir-mkdir-row { display: flex; gap: 8px; margin-top: 12px; }
 .dir-mkdir-row .input { flex: 1; min-width: 0; height: 36px; }
 .dir-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }

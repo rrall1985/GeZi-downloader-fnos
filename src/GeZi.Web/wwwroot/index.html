@@ -599,15 +599,20 @@
     <div class="dir-roots" id="dirRoots"></div>
     <div class="dir-auth-hint hidden" id="dirAuthHint"></div>
     <div class="breadcrumb" id="dirCrumbs"></div>
-    <div class="path-label">当前目录（NAS 路径）</div>
-    <div class="path-value" id="dirDisplayPath">—</div>
+    <div class="path-label">当前目录（NAS 路径，可直接输入已授权目录的完整路径后前往）</div>
+    <div class="dir-addr-row">
+      <input id="dirDisplayPath" class="input dir-addr" type="text"
+        placeholder="/vol1/…（已授权目录的 NAS 完整路径，或相对子目录）"
+        autocomplete="off" spellcheck="false">
+      <button id="dirGotoBtn" class="btn secondary" type="button">前往</button>
+    </div>
     <div class="file-list dir-list" id="dirList"></div>
     <div class="dir-mkdir-row">
       <input id="dirNewName" class="input" type="text" placeholder="新文件夹名称" autocomplete="off" maxlength="128">
       <button id="dirMkdirBtn" class="btn secondary" type="button">新建文件夹</button>
     </div>
     <div class="dir-foot">
-      <button id="dirUpBtn" class="btn ghost" type="button" title="已在当前目录根时不可用，可在上方切换根目录">返回上级</button>
+      <button id="dirUpBtn" class="btn ghost" type="button" title="返回上级目录；在根目录时返回全部目录列表">返回上级</button>
       <span class="dl-spacer"></span>
       <button id="cancelDirBtn" class="btn ghost" type="button">取消</button>
       <button id="confirmDirBtn" class="btn solid" type="button">选择此目录</button>

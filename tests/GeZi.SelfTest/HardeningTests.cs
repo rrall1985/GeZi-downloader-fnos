@@ -595,6 +595,60 @@ namespace GeZi.SelfTest
                 && ((string)hintDto["authorizedHint"]).Contains("访问权限")
                 && ((string)hintDto["authorizedHint"]).Contains("重新启动"));
 
+            // ── 地址栏严格解析 + 根列表视图（0.0.8） ──
+            // 完整 NAS 路径 → 对应根；相对路径按当前根；空 = 当前根根层
+            Check("roots.address_full_path",
+                DownloadRoots.ResolveAddressInput("/vol2/电影库/电影/4K", roots)
+                    == ("abcd1234", "电影/4K")
+                && DownloadRoots.ResolveAddressInput("/vol2/电影库", roots)
+                    == ("abcd1234", "")
+                && DownloadRoots.ResolveAddressInput("/vol1/downloads/音乐", roots)
+                    == ("default", "音乐"));
+            Check("roots.address_relative_current_root",
+                DownloadRoots.ResolveAddressInput("电影/4K", roots, "abcd1234")
+                    == ("abcd1234", "电影/4K")
+                && DownloadRoots.ResolveAddressInput("音乐", roots)
+                    == ("default", "音乐")
+                && DownloadRoots.ResolveAddressInput("", roots, "abcd1234")
+                    == ("abcd1234", "")
+                && DownloadRoots.ResolveAddressInput("@abcd1234/电影", roots)
+                    == ("abcd1234", "电影"));
+            // 未授权完整路径拒绝并引导授权（不剥前导 '/' 回退相对）
+            string addrErr = null;
+            try { DownloadRoots.ResolveAddressInput("/vol9/未授权/电影", roots); }
+            catch (ArgumentException ex) { addrErr = ex.Message; }
+            Check("roots.address_unauthorized_rejected",
+                addrErr != null && addrErr.Contains("未授权")
+                && addrErr.Contains("访问权限"));
+            Check("roots.address_traversal_rejected",
+                ThrowsArg(() => DownloadRoots.ResolveAddressInput(
+                    "/vol2/电影库/../etc", roots))
+                && ThrowsArg(() => DownloadRoots.ResolveAddressInput(
+                    "../etc", roots, "abcd1234"))
+                && ThrowsArg(() => DownloadRoots.ResolveAddressInput(
+                    "@unknown1/电影", roots))
+                && ThrowsArg(() => DownloadRoots.ResolveAddressInput(
+                    @"电影\4K", roots)));
+            // 不存在目录：解析通过但浏览层中文报错（端点 strict 同口径）
+            Check("roots.address_nonexistent_browse_rejected",
+                ThrowsArg(() => DownloadDirBrowser.Browse(
+                    authRoot, "/vol2/电影库", "不存在的目录", "电影库")));
+            // 根层上行到根列表：parent=null 的根层之上是全部根列表
+            var rootLevel = DownloadDirBrowser.Browse(
+                authRoot, "/vol2/电影库", "", "电影库");
+            var rootList = DownloadRoots.RootListDto(roots);
+            var rootEntries = (List<object>)rootList["entries"];
+            Check("roots.root_list_view",
+                rootLevel["parent"] == null
+                && (bool)rootList["isRootList"]
+                && (string)rootList["rootId"] == DownloadRoots.RootListId
+                && rootEntries.Count == 2
+                && (bool)rootList["hasAuthorizedRoots"]);
+            var singleList = DownloadRoots.RootListDto(defaultOnly);
+            Check("roots.root_list_single_hint",
+                ((List<object>)singleList["entries"]).Count == 1
+                && ((string)singleList["authorizedHint"]).Contains("访问权限"));
+
             // 环境变量驱动的完整链路：Roots / ResolveDownloadPath / 设置 / 任务
             string oldHost = Environment.GetEnvironmentVariable(
                 "GEZI_DOWNLOAD_ROOT_HOST");

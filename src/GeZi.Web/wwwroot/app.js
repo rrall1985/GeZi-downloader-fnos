@@ -243,7 +243,39 @@ if (DEMO) {
   };
   const mockStoredPath = (root, rel) =>
     root.isDefault ? rel : '@' + root.id + (rel ? '/' + rel : '');
-  const mockBrowse = (rootId, path) => {
+  const mockBrowse = (rootId, path, strict, current) => {
+    if (rootId === '__roots') return {
+      ok: true, isRootList: true, rootId: '__roots', root: null,
+      roots: mockRoots, hasAuthorizedRoots: true, authorizedHint: '',
+      path: '', parent: null,
+      breadcrumbs: [{ name: '全部目录', path: '' }],
+      displayPath: '全部可保存目录', storedPath: '',
+      writable: false, truncated: false,
+      entries: mockRoots.map(r => ({ name: r.isDefault ? '默认下载目录' : r.label,
+        path: '', rootId: r.id, displayPath: r.displayPath,
+        isDefault: r.isDefault, writable: true, isSymlink: false,
+        accessible: true })),
+    };
+    if (strict) {
+      const input = (path || '').trim();
+      if (input.startsWith('/')) {
+        const hit = mockRoots
+          .filter(r => input === r.displayPath
+            || input.startsWith(r.displayPath + '/'))
+          .sort((a, b) => b.displayPath.length - a.displayPath.length)[0];
+        if (!hit) throw new Error('该目录未授权给本应用，不能选择：' + input
+          + '。想保存到其他目录：飞牛应用中心→鸽子下载→应用设置→访问权限，'
+          + '授权文件夹（读写）后停止并重新启动应用，再回来选择');
+        rootId = hit.id;
+        path = input.slice(hit.displayPath.length).replace(/^\//, '');
+      } else if (input.startsWith('@')) {
+        rootId = ''; path = input;
+      } else {
+        rootId = current || 'default'; path = input;
+      }
+      if (path.split('/').includes('..'))
+        throw new Error('禁止访问保存目录之外的路径');
+    }
     const { root, rel } = mockRootOf(rootId, path);
     const tree = mockDirTrees[root.id];
     if (!(rel in tree)) throw new Error('目录不存在：' + rel);
@@ -254,7 +286,7 @@ if (DEMO) {
       breadcrumbs: [{ name: root.isDefault ? '下载目录' : root.label, path: '' },
         ...segs.map((s, i) => ({ name: s, path: segs.slice(0, i + 1).join('/') }))],
       displayPath: root.displayPath + (rel ? '/' + rel : ''),
-      writable: true, truncated: false,
+      writable: true, truncated: false, isRootList: false,
       rootId: root.id, root, roots: mockRoots,
       hasAuthorizedRoots: true, authorizedHint: '',
       storedPath: mockStoredPath(root, rel),
@@ -291,7 +323,7 @@ if (DEMO) {
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '0.0.7', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
+      version: '0.0.8', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
       viaGateway: true, webPasswordConfigured: false, standaloneNoPasswordWarning: false,
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
@@ -302,9 +334,9 @@ if (DEMO) {
       ],
     };
     if (path === 'update/check') return {
-      ok: true, currentVersion: '0.0.7', latestVersion: '0.0.7', hasUpdate: false,
+      ok: true, currentVersion: '0.0.8', latestVersion: '0.0.8', hasUpdate: false,
       releaseUrl: 'https://github.com/rrall1985/GeZi-downloader-fnos/releases',
-      message: '已是最新版本 v0.0.7（演示模式）',
+      message: '已是最新版本 v0.0.8（演示模式）',
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
@@ -324,7 +356,8 @@ if (DEMO) {
     }
     if (path.startsWith('settings/browse')) {
       const q = new URLSearchParams(path.slice(path.indexOf('?') + 1));
-      return mockBrowse(q.get('root') || '', q.get('path') || '');
+      return mockBrowse(q.get('root') || '', q.get('path') || '',
+        q.get('strict') === '1', q.get('current') || '');
     }
     if (path === 'settings/mkdir') {
       const b = opts.body ? JSON.parse(opts.body) : {};
@@ -1885,14 +1918,21 @@ $('saveSettingsBtn').onclick = async () => {
 };
 /* ── 保存目录选择器（多根：默认下载目录 + 已授权目录，确认回填 NAS 路径） ── */
 let dirBrowseState = null; // 最近一次 browse 结果（含 roots/rootId/path/displayPath）
-async function loadDirBrowse(rootId, rel) {
-  $('dirList').innerHTML = '<div class="file-empty"><div class="file-empty-sub">正在加载目录…</div></div>';
+async function loadDirBrowse(rootId, rel, opts) {
+  opts = opts || {};
+  if (!opts.keepList)
+    $('dirList').innerHTML = '<div class="file-empty"><div class="file-empty-sub">正在加载目录…</div></div>';
   try {
-    const r = await api('settings/browse?root=' + encodeURIComponent(rootId || '')
-      + '&path=' + encodeURIComponent(rel || ''));
+    let url = 'settings/browse?root=' + encodeURIComponent(rootId || '')
+      + '&path=' + encodeURIComponent(rel || '');
+    if (opts.strict)
+      url += '&strict=1&current=' + encodeURIComponent(opts.current || '');
+    const r = await api(url);
     dirBrowseState = r;
     renderDirBrowse();
   } catch (e) {
+    // 地址栏前往失败：留在当前目录，只提示原因（未授权/不存在等）
+    if (opts.strict) { island(e.message, 'error'); return; }
     // 手填了不存在/不合法/已取消授权的目录时打开选择器：回退默认根并提示
     if (rel || (rootId && rootId !== 'default')) {
       island(e.message + '，已回到默认下载目录', 'error');
@@ -1902,10 +1942,10 @@ async function loadDirBrowse(rootId, rel) {
     $('dirRoots').innerHTML = '';
     $('dirAuthHint').classList.add('hidden');
     $('dirCrumbs').innerHTML = '';
-    $('dirDisplayPath').textContent = '—';
+    $('dirDisplayPath').value = '';
     $('dirList').innerHTML = `<div class="file-empty"><div class="file-empty-title">目录加载失败</div>`
       + `<div class="file-empty-sub">${esc(e.message)}</div></div>`;
-    $('dirUpBtn').disabled = true;
+    $('dirUpBtn').disabled = false;
     $('confirmDirBtn').disabled = true;
   }
 }
@@ -1938,31 +1978,49 @@ function renderDirBrowse() {
   }).join('');
   $('dirCrumbs').querySelectorAll('[data-dir-crumb]').forEach(b =>
     b.onclick = () => loadDirBrowse(r.rootId, b.dataset.dirCrumb));
-  $('dirDisplayPath').textContent = r.displayPath || '—';
-  // 返回上级只在根内可用；已在根目录时置灰（切换根目录用上方按钮）
+  $('dirDisplayPath').value = r.isRootList ? '' : (r.displayPath || '');
+  // 返回上级永不置灰：子目录逐级上行；根层回全部目录列表；
+  // 已在全部目录列表时点击给出提示。单根时列表里只有默认根 +
+  // 授权引导，不再是无反应的灰按钮。
   const atRoot = r.parent === null || r.parent === undefined;
-  $('dirUpBtn').disabled = atRoot;
-  $('dirUpBtn').title = atRoot
-    ? '已在当前根目录，可在上方切换根目录' : '返回上级目录';
-  $('confirmDirBtn').disabled = false;
+  $('dirUpBtn').disabled = false;
+  $('dirUpBtn').title = r.isRootList
+    ? '已在全部目录列表（顶层）'
+    : atRoot ? '返回全部目录列表（切换已授权目录）' : '返回上级目录';
+  $('confirmDirBtn').disabled = !!r.isRootList;
+  $('confirmDirBtn').title = r.isRootList
+    ? '先进入某个目录再选择' : '选择当前目录';
   const entries = r.entries || [];
   $('dirList').innerHTML = entries.length
     ? entries.map(e => `
-      <div class="file-item dir-item${e.accessible ? '' : ' inaccessible'}" data-dir-path="${esc(e.path)}" ${e.accessible ? '' : 'title="该目录指向当前根目录之外，不能选择"'}>
+      <div class="file-item dir-item${e.accessible ? '' : ' inaccessible'}" data-dir-path="${esc(e.path)}" data-dir-root-id="${esc(e.rootId || '')}" ${e.accessible ? '' : 'title="该目录指向当前根目录之外，不能选择"'}>
         ${FOLDER_SVG}
-        <span class="fname" title="${esc(e.path)}">${esc(e.name)}</span>
+        <span class="fname" title="${esc(e.displayPath || e.path)}">${esc(e.name)}${e.displayPath ? `<span class="dir-root-path">${esc(e.displayPath)}</span>` : ''}</span>
         ${e.isSymlink ? '<span class="dir-tag">链接</span>' : ''}
         ${e.accessible && !e.writable ? '<span class="dir-tag">只读</span>' : ''}
         ${e.accessible ? CHEVRON_SVG : ''}
       </div>`).join('')
       + (r.truncated ? '<div class="file-empty"><div class="file-empty-sub">子目录过多，仅显示前 1000 个</div></div>' : '')
     : '<div class="file-empty"><div class="file-empty-title">此目录下没有子文件夹</div>'
-      + '<div class="file-empty-sub">可直接选择此目录，或在下方新建文件夹</div></div>';
+      + '<div class="file-empty-sub">可直接选择此目录，或新建一个文件夹</div>'
+      + '<div class="dir-empty-actions">'
+      + '<button class="btn secondary sm" type="button" data-dir-empty="mkdir">新建文件夹</button>'
+      + '<button class="btn solid sm" type="button" data-dir-empty="confirm">选择此目录</button>'
+      + '</div></div>';
   $('dirList').querySelectorAll('[data-dir-path]').forEach(el => {
     el.onclick = () => {
-      const entry = entries.find(e => e.path === el.dataset.dirPath);
-      if (entry && entry.accessible) loadDirBrowse(r.rootId, entry.path);
+      const entry = entries.find(e => e.path === el.dataset.dirPath
+        && (!r.isRootList || e.rootId === el.dataset.dirRootId));
+      if (!entry) return;
+      if (r.isRootList) loadDirBrowse(entry.rootId, '');
+      else if (entry.accessible) loadDirBrowse(r.rootId, entry.path);
       else island('该目录指向当前根目录之外，不能选择', 'error');
+    };
+  });
+  $('dirList').querySelectorAll('[data-dir-empty]').forEach(b => {
+    b.onclick = () => {
+      if (b.dataset.dirEmpty === 'mkdir') $('dirNewName').focus();
+      else $('confirmDirBtn').click();
     };
   });
 }
@@ -1980,12 +2038,30 @@ $('dirModal').addEventListener('click', (e) => {
   if (e.target === $('dirModal')) closeDirModal();
 });
 $('dirUpBtn').onclick = () => {
-  if (dirBrowseState && dirBrowseState.parent !== null
-      && dirBrowseState.parent !== undefined)
-    loadDirBrowse(dirBrowseState.rootId, dirBrowseState.parent);
+  const r = dirBrowseState;
+  if (!r) return loadDirBrowse('__roots', '');
+  if (r.isRootList)
+    return island('已在全部目录列表（顶层），点任意目录进入', 'info');
+  if (r.parent !== null && r.parent !== undefined)
+    return loadDirBrowse(r.rootId, r.parent);
+  // 已在某个授权根的根层：回全部目录列表切换其他根
+  loadDirBrowse('__roots', '');
 };
+function dirGoto() {
+  const input = $('dirDisplayPath').value.trim();
+  if (!input) return island('请输入目录地址', 'error');
+  const current = dirBrowseState && !dirBrowseState.isRootList
+    ? dirBrowseState.rootId : '';
+  loadDirBrowse('', input, { strict: true, current, keepList: true });
+}
+$('dirGotoBtn').onclick = dirGoto;
+$('dirDisplayPath').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') dirGoto();
+});
 $('confirmDirBtn').onclick = () => {
   if (!dirBrowseState) return;
+  if (dirBrowseState.isRootList)
+    return island('先进入某个目录，再点「选择此目录」', 'info');
   // 回填可读 NAS 路径；保存设置时后端映射回 "@<rootId>/相对" 存储格式。
   // 默认下载目录根回填留空（与设置留空语义一致，placeholder 有说明）。
   const isDefaultRoot = dirBrowseState.storedPath === '';
@@ -2001,6 +2077,8 @@ async function dirMkdir() {
   const name = $('dirNewName').value.trim();
   if (!name) return island('请输入文件夹名称', 'error');
   if (!dirBrowseState) return island('目录尚未加载完成', 'error');
+  if (dirBrowseState.isRootList)
+    return island('先进入某个目录，再新建文件夹', 'info');
   try {
     const created = await post('settings/mkdir',
       { root: dirBrowseState.rootId, path: dirBrowseState.path || '', name });

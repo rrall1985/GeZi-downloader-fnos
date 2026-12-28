@@ -183,7 +183,7 @@ provider.Mappings[".js"] = "application/javascript; charset=utf-8";
 app.UseDefaultFiles(new DefaultFilesOptions { DefaultFileNames = { "index.html" } });
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = provider });
 
-string Version = "0.0.7";
+string Version = "0.0.8";
 
 app.MapGet("/api/status", (HttpContext ctx, GeZiState state, DownloadManager mgr) => Results.Ok(new
 {
@@ -465,6 +465,10 @@ app.MapPut("/api/settings", async (HttpContext ctx, GeZiState state, DownloadMan
 // path = 该根内相对子路径（空 = 根目录）；root 缺省时 path 也可直接
 // 传存储格式 "@<rootId>/相对" 或 NAS 显示路径。返回一级子目录、面包屑、上级、宿主
 // 视图路径、roots 列表与当前根信息；无授权根时 authorizedHint 给引导。
+// root=__roots 返回根目录列表视图（选择器根层「返回上一层」到达，0.0.8）。
+// strict=1 为地址栏口径：path 按 NAS 完整路径/相对子目录严格解析
+// （current = 当前所在根 id，相对路径按它解释），未授权/不存在中文报错，
+// 不做旧兼容的剥前导 '/' 回退。
 app.MapGet("/api/settings/browse", (HttpContext ctx) =>
 {
     try
@@ -472,10 +476,28 @@ app.MapGet("/api/settings/browse", (HttpContext ctx) =>
         var roots = DownloadManager.Roots;
         string rootId = ctx.Request.Query["root"].ToString().Trim();
         string path = ctx.Request.Query["path"].ToString();
-        if (rootId.Length == 0)
+        if (rootId == DownloadRoots.RootListId)
+            return Results.Ok(DownloadRoots.RootListDto(roots));
+        bool strict = ctx.Request.Query["strict"].ToString() == "1";
+        if (strict)
+        {
+            string current = ctx.Request.Query["current"].ToString().Trim();
+            (rootId, path) = DownloadRoots.ResolveAddressInput(
+                path, roots, current.Length == 0 ? null : current);
+        }
+        else if (rootId.Length == 0)
             (rootId, path) = DownloadRoots.NormalizeInput(path, roots);
         var root = DownloadRoots.Find(roots, rootId)
             ?? throw DownloadRoots.RootUnavailable(rootId);
+        if (strict)
+        {
+            string full = DownloadDirBrowser.ResolveUnderRoot(
+                root.ContainerPath, path);
+            if (!Directory.Exists(full))
+                throw new ArgumentException("目录不存在："
+                    + DownloadDirBrowser.DisplayPath(root.DisplayPath, path)
+                    + "（请确认路径无误，或先在当前目录新建文件夹）");
+        }
         var dto = DownloadDirBrowser.Browse(
             root.ContainerPath, root.DisplayPath, path,
             root.IsDefault ? "下载目录" : root.Label);
