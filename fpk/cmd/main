@@ -8,9 +8,9 @@ is_running() {
 
 case "$1" in
   start)
-    # Docker 应用由飞牛 fnOS 根据 Docker 项目资源启动；
-    # 启动前再同步一次授权目录挂载（若时序在 compose 拉起之前则本次生效，
-    # 否则下次重启生效），失败不阻断启动。
+    # Docker 应用由飞牛 fnOS 根据 Docker 项目资源启动，但 fnOS 不因
+    # compose 变化重建容器；同步授权挂载后脚本会对比运行容器实际
+    # env/挂载，不一致则自动 force-recreate，失败不阻断启动。
     AUTH_SCRIPT="$(dirname "$0")/gezi_auth_roots.sh"
     [ -f "$AUTH_SCRIPT" ] || AUTH_SCRIPT="/var/apps/${TRIM_APPNAME:-gezi-downloader}/cmd/gezi_auth_roots.sh"
     [ -f "$AUTH_SCRIPT" ] && bash "$AUTH_SCRIPT" || true

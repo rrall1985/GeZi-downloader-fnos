@@ -119,6 +119,92 @@ gezi_rewrite_compose() {
   return 0
 }
 
+
+# ── 授权变化后重建容器 ──
+# fnOS docker-project 启停不因 compose 文件变化重建容器（0.0.8 真机实测：
+# 授权已同步进 compose、重启应用后运行容器仍是旧挂载）。故同步后对比
+# 运行容器的实际 env/挂载与期望值，不一致且容器在运行才 force-recreate。
+# 变量安全：compose 引用 ${TRIM_PKGVAR} 等，生命周期脚本环境由 fnOS 注入
+# 这些变量（含向导变量）；关键变量缺失时跳过重建绝不裸跑 compose。
+# 向导变量若未注入，从现容器 env 回填，避免重建把 Web 密码等清掉。
+gezi_maybe_recreate_container() {
+  local desired_json="$1" compose="$2" ids_csv="$3"
+  [ -n "${GEZI_SKIP_RECREATE:-}" ] && return 0
+  local docker_bin="${GEZI_DOCKER_BIN:-docker}"
+  local container="${GEZI_CONTAINER_NAME:-gezi-downloader}"
+  command -v "$docker_bin" >/dev/null 2>&1 || {
+    gezi_auth_log "未找到 docker 命令，跳过容器重建检查"; return 0; }
+  local running
+  running=$("$docker_bin" inspect -f '{{.State.Running}}' "$container" 2>/dev/null) || {
+    gezi_auth_log "容器 $container 不存在或无 docker 权限，跳过重建（系统拉起时用新 compose）"
+    return 0
+  }
+  if [ "$running" != "true" ]; then
+    gezi_auth_log "容器未运行，跳过重建（下次启动由系统按新 compose 拉起）"
+    return 0
+  fi
+  local current_json mounts id mismatch=0
+  current_json=$("$docker_bin" inspect \
+    -f '{{range .Config.Env}}{{println .}}{{end}}' "$container" 2>/dev/null \
+    | sed -n 's/^GEZI_AUTHORIZED_ROOTS_JSON=//p' | head -1)
+  [ "$current_json" = "$desired_json" ] || mismatch=1
+  mounts=$("$docker_bin" inspect \
+    -f '{{range .Mounts}}{{println .Destination}}{{end}}' "$container" 2>/dev/null)
+  local old_ifs="$IFS"; IFS=','
+  # shellcheck disable=SC2206
+  local id_list=($ids_csv)
+  IFS="$old_ifs"
+  for id in "${id_list[@]}"; do
+    [ -n "$id" ] || continue
+    printf '%s\n' "$mounts" | grep -qx "/mnt/gezi-auth/$id" || mismatch=1
+  done
+  # 容器里多出已撤销授权的旧挂载也要重建
+  local stale
+  stale=$(printf '%s\n' "$mounts" | grep -c '^/mnt/gezi-auth/' || true)
+  [ "$stale" = "${#id_list[@]}" ] || mismatch=1
+  if [ "$mismatch" = 0 ]; then
+    gezi_auth_log "运行容器授权挂载与期望一致，无需重建"
+    return 0
+  fi
+  # 关键变量齐全才允许手动 compose up
+  local v
+  for v in TRIM_PKGVAR TRIM_DATA_SHARE_PATHS TRIM_APPDEST; do
+    if [ -z "${!v:-}" ]; then
+      gezi_auth_log "缺少 $v，跳过容器重建（避免挂载错位）"
+      return 0
+    fi
+  done
+  # 向导变量未注入时从现容器 env 回填，防重建清掉密码/网关模式
+  local cur_env
+  cur_env=$("$docker_bin" inspect \
+    -f '{{range .Config.Env}}{{println .}}{{end}}' "$container" 2>/dev/null)
+  if [ -z "${gezi_web_password:-}" ]; then
+    gezi_web_password=$(printf '%s\n' "$cur_env" \
+      | sed -n 's/^GEZI_WEB_PASSWORD=//p' | head -1)
+    export gezi_web_password
+  fi
+  if [ -z "${gezi_gateway_socket_mode:-}" ]; then
+    gezi_gateway_socket_mode=$(printf '%s\n' "$cur_env" \
+      | sed -n 's/^GEZI_GATEWAY_SOCKET_MODE=//p' | head -1)
+    export gezi_gateway_socket_mode
+  fi
+  # 项目名优先取容器 label，与 fnOS 拉起时一致，避免生成第二套项目
+  local project
+  project=$("$docker_bin" inspect \
+    -f '{{index .Config.Labels "com.docker.compose.project"}}' \
+    "$container" 2>/dev/null)
+  [ -n "$project" ] && [ "$project" != "<no value>" ] || project="gezi-downloader"
+  gezi_auth_log "授权挂载已变化，重建容器使新目录生效（project=$project）"
+  local out
+  if out=$("$docker_bin" compose -f "$compose" -p "$project" \
+      up -d --force-recreate gezi-downloader 2>&1); then
+    gezi_auth_log "容器重建完成，授权目录已生效"
+  else
+    gezi_auth_log "容器重建失败（不阻断生命周期）：$(printf '%s' "$out" | tail -3)"
+  fi
+  return 0
+}
+
 gezi_sync_authorized_roots() {
   local accessible="${TRIM_DATA_ACCESSIBLE_PATHS:-}"
   local share_paths="${TRIM_DATA_SHARE_PATHS:-}"
@@ -207,12 +293,13 @@ gezi_sync_authorized_roots() {
       && candidates+=("$TRIM_APPDEST/docker/docker-compose.yaml")
     candidates+=("/var/apps/${TRIM_APPNAME:-gezi-downloader}/target/docker/docker-compose.yaml")
   fi
-  local seen=" " compose real
+  local seen=" " compose real first_compose=""
   for compose in "${candidates[@]}"; do
     [ -f "$compose" ] || continue
     real=$(readlink -f "$compose" 2>/dev/null || echo "$compose")
     case "$seen" in *" $real "*) continue ;; esac
     seen="$seen$real "
+    [ -n "$first_compose" ] || first_compose="$real"
     gezi_rewrite_compose "$compose" "$env_block" "$vol_block"
   done
   if [ "$seen" = " " ]; then
@@ -220,6 +307,14 @@ gezi_sync_authorized_roots() {
   fi
   rm -rf "$work"
   gezi_auth_log "授权目录同步完成：${#hosts[@]} 个"
+  if [ -n "$first_compose" ]; then
+    local ids_csv=""
+    for i in "${!ids[@]}"; do
+      [ "$i" -gt 0 ] && ids_csv="$ids_csv,"
+      ids_csv="$ids_csv${ids[$i]}"
+    done
+    gezi_maybe_recreate_container "$json" "$first_compose" "$ids_csv" || true
+  fi
   return 0
 }
 

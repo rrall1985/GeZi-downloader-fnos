@@ -59,7 +59,7 @@ public static class DownloadRoots
     /// <summary>无授权目录时给前端的引导文案（浏览接口 authorizedHint）。</summary>
     public const string AuthorizedHint =
         "想保存到其他目录：飞牛应用中心→鸽子下载→应用设置→访问权限，"
-        + "授权文件夹（读写）后停止并重新启动应用，再回来选择";
+        + "授权文件夹（读写）后稍等片刻（应用会自动重建容器使授权生效），再回来选择";
 
     /// <summary>
     /// 根列表：默认根恒在首位；其后是 GEZI_AUTHORIZED_ROOTS_JSON 中
@@ -349,7 +349,7 @@ public static class DownloadRoots
 
     /// <summary>根不可用时的统一中文报错（取消授权/未挂载/旧 @id 失效）。</summary>
     public static ArgumentException RootUnavailable(string rootId)
-        => new($"所选保存目录当前不可用（授权可能已取消或应用尚未重启生效），"
+        => new($"所选保存目录当前不可用（授权可能已取消或尚未自动生效），"
             + "请在设置中通过「浏览…」重新选择保存目录");
 
     /// <summary>

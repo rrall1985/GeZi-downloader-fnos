@@ -593,7 +593,7 @@ namespace GeZi.SelfTest
             Check("roots.no_authorized_hint",
                 !(bool)hintDto["hasAuthorizedRoots"]
                 && ((string)hintDto["authorizedHint"]).Contains("访问权限")
-                && ((string)hintDto["authorizedHint"]).Contains("重新启动"));
+                && ((string)hintDto["authorizedHint"]).Contains("自动重建容器"));
 
             // ── 地址栏严格解析 + 根列表视图（0.0.8） ──
             // 完整 NAS 路径 → 对应根；相对路径按当前根；空 = 当前根根层

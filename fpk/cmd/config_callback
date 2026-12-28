@@ -2,7 +2,8 @@
 
 ### This script is called after the user change environment variables in application setting page.
 ### 应用设置（含访问权限授权）变更后：把授权目录同步进 compose 挂载，
-### 用户停止并重新启动应用后新挂载生效（保存目录选择器出现授权目录）。
+### 脚本同步 compose 后检测运行容器挂载，不一致则自动重建容器，
+### 授权目录无需手动重启即可在保存目录选择器出现。
 
 # 同步「访问权限」授权目录到 compose 挂载（多根保存目录；失败不阻断）
 AUTH_SCRIPT="$(dirname "$0")/gezi_auth_roots.sh"

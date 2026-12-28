@@ -265,7 +265,7 @@ if (DEMO) {
           .sort((a, b) => b.displayPath.length - a.displayPath.length)[0];
         if (!hit) throw new Error('该目录未授权给本应用，不能选择：' + input
           + '。想保存到其他目录：飞牛应用中心→鸽子下载→应用设置→访问权限，'
-          + '授权文件夹（读写）后停止并重新启动应用，再回来选择');
+          + '授权文件夹（读写）后稍等片刻（应用会自动重建容器使授权生效），再回来选择');
         rootId = hit.id;
         path = input.slice(hit.displayPath.length).replace(/^\//, '');
       } else if (input.startsWith('@')) {
@@ -323,7 +323,7 @@ if (DEMO) {
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '0.0.8', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
+      version: '0.0.9', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
       viaGateway: true, webPasswordConfigured: false, standaloneNoPasswordWarning: false,
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
@@ -334,9 +334,9 @@ if (DEMO) {
       ],
     };
     if (path === 'update/check') return {
-      ok: true, currentVersion: '0.0.8', latestVersion: '0.0.8', hasUpdate: false,
+      ok: true, currentVersion: '0.0.9', latestVersion: '0.0.9', hasUpdate: false,
       releaseUrl: 'https://github.com/rrall1985/GeZi-downloader-fnos/releases',
-      message: '已是最新版本 v0.0.8（演示模式）',
+      message: '已是最新版本 v0.0.9（演示模式）',
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
