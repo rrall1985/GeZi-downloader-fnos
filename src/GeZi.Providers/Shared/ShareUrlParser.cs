@@ -75,7 +75,7 @@ namespace GeZi.Providers.Shared
 
         // 夸克 PC 客户端口令： /~469d3M9zTu~:/
         private static readonly Regex Kouling =
-            new Regex(@"/~([A-Za-z0-9]{4,32})~:?/?", RegexOptions.Compiled);
+            new Regex(@"/?~([A-Za-z0-9_-]{4,128})~:?/?", RegexOptions.Compiled);
 
         private static readonly Regex Fid32 =
             new Regex(@"/([A-Za-z0-9]{32})(?:-[^/?#]*)?", RegexOptions.Compiled);

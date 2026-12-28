@@ -15,13 +15,13 @@ public class Bandwidth
     public long BandwidthLimit { get; set; }
 
     /// <summary>
-    /// 🚨 2026-11-07：界面用的**平滑速度**（最近 5 秒滑动窗口平均）。
+    /// 界面用的**平滑速度**（最近 2 秒滑动窗口平均；2026-12-26 上游从 5 秒缩短，5 秒滞后太明显）。
     /// 原 <see cref="Speed"/> 是单秒瞬时值 —— CDN 抖动时会在 0 B/s 与 10 MB/s 之间跳，
     /// 用户感知「一会儿快一会儿慢」。参照 refs/gopeed model.go 的 calcSpeed（5 秒窗口）。
     /// ⚠️ 原 Speed / AverageSpeed 语义一字不改（限速判断与内部逻辑仍用原值），
     ///    只是新增一个供界面展示的平滑值，默认等价、零行为风险。
     /// </summary>
-    private readonly double[] _speedWindow = new double[5];
+    private readonly double[] _speedWindow = new double[2];
     private int _speedWindowCount;
     private int _speedWindowIndex;
     public double SmoothedSpeed { get; private set; }

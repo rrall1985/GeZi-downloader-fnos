@@ -117,6 +117,12 @@ namespace GeZi.Providers.Xunlei
         private string _lastError = "";
         private string _deviceId;
         /// <summary>
+        /// App 体系（安卓协议）设备号（32 位 hex，上游 2026-12-27）：App 路线 captcha_sign 必须用它，
+        /// 用网页设备号 wdi10.… 会 400 device not match。验证码刷新把 _deviceId 换成网页号时
+        /// **绝不能**跟着换它。未单独传入时从 32 位 hex 的 deviceId 派生（账号登录路线）。
+        /// </summary>
+        private string _appDeviceId;
+        /// <summary>
         /// 请求里用的 <c>client_id</c>，从 <c>pan_token</c> 的 JWT <c>aud</c> 解析。
         /// <para>
         /// <b>实测：<c>client_id</c> 必须等于签发该 token 的客户端，硬编码会 400。</b>
@@ -158,7 +164,8 @@ namespace GeZi.Providers.Xunlei
         /// 用来验证「遇到 captcha_required 自动换 token 重试」这条链路。
         /// </param>
         public XunleiClient(string panToken = null, string captchaToken = null, string apiBase = null,
-            string deviceId = null, string authBase = null, string refreshToken = null)
+            string deviceId = null, string authBase = null, string refreshToken = null,
+            string appDeviceId = null)
         {
             _panToken = panToken ?? "";
             _refreshToken = refreshToken ?? "";
@@ -171,6 +178,9 @@ namespace GeZi.Providers.Xunlei
             // 现在留空，等取码器把「签发 captcha 的那台设备」连同 captcha 一起带回来，
             // 两者同源才能过（实测：新设备号 + 过期 captcha = 400，旧设备号 + 新鲜 captcha 也 = 400）。
             _deviceId = deviceId ?? "";
+            _appDeviceId = !string.IsNullOrEmpty(appDeviceId)
+                ? appDeviceId
+                : (XunleiProtocol.IsIdentifier(_deviceId) ? _deviceId : "");
 
             _handler = new HttpClientHandler
             {
@@ -284,6 +294,12 @@ namespace GeZi.Providers.Xunlei
         public string DeviceId
         {
             get { return _deviceId ?? ""; }
+        }
+
+        /// <summary>App 体系设备号（持久化用；与网页设备号分开存，见 _appDeviceId 注释）。</summary>
+        public string AppDeviceId
+        {
+            get { return _appDeviceId ?? ""; }
         }
 
         /// <summary>
@@ -422,7 +438,7 @@ namespace GeZi.Providers.Xunlei
         /// 迅雷的分享根目录接口（<c>GET /drive/v1/share</c>）会在 <c>share_status</c> 里
         /// 明确给出分享状态，这就是我们要的判据：
         /// <list type="bullet">
-        /// <item><c>PASS_CODE_ERROR</c> → 提取码错了 ⇒ <b>确定失效</b>；</item>
+        /// <item><c>PASS_CODE_ERROR</c> → 提取码错了 ⇒ <b>判断不了</b>（码不对不等于分享被删）；</item>
         /// <item><c>PASS_CODE_EMPTY</c> / <c>PASS_CODE_NEED</c> → 需要提取码但我们没给
         ///       ⇒ <b>判断不了</b>（不能算失效）；</item>
         /// <item>正常返回 ⇒ <b>还有效</b>。</item>
@@ -454,10 +470,11 @@ namespace GeZi.Providers.Xunlei
                 string status = PanJson.AsString(PanJson.Get(res, "share_status")) ?? "";
                 if (status == "PASS_CODE_ERROR")
                 {
+                    // 提取码不对只说明这次没给对码，不等于分享被删（上游 2026-12-23 失效误标修复）。
                     return new ShareProbeResult
                     {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "提取码不对",
+                        Status = ShareProbeStatus.Unknown,
+                        Reason = "提取码不对，暂时判断不了",
                     };
                 }
                 if (status == "PASS_CODE_EMPTY" || status == "PASS_CODE_NEED")
@@ -634,18 +651,62 @@ namespace GeZi.Providers.Xunlei
             {
                 tempFolderId = await EnsureTempFolderAsync(cancel).ConfigureAwait(false);
 
+                // 2026-12-20 上游：转存前先看中转文件夹里有没有**同名同大小**的副本。
+                // 原来每次取链/换链都无条件再转存一份，迅雷遇同名会改名成 (1)(2)(3)…，
+                // 一个任务就堆出五份、白占十几 GB。
+                var existingByName = new Dictionary<string, string>(StringComparer.Ordinal);
+                try
+                {
+                    var listing = await ListOwnDirAsync(tempFolderId, cancel).ConfigureAwait(false);
+                    if (listing != null)
+                    {
+                        foreach (var e in listing)
+                        {
+                            if (e == null || string.IsNullOrEmpty(e.Fid) || string.IsNullOrEmpty(e.Name) || e.IsDir)
+                                continue;
+                            string key = e.Name + "|" + e.Size;
+                            if (!existingByName.ContainsKey(key))
+                                existingByName[key] = e.Fid;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // 列不出就当没有：退回「无条件转存」，最坏多一份残留，不影响下载。
+                }
+
                 foreach (var f in pending)
                 {
                     try
                     {
-                        string storedId = await RestoreShareFileAsync(shareRef, pct, f, tempFolderId,
-                            cancel).ConfigureAwait(false);
+                        bool reused = false;
+                        string storedId = null;
+                        string lookup = (f.Name ?? "") + "|" + (f.Size > 0 ? f.Size : 0);
+                        if (!string.IsNullOrEmpty(f.Name) && f.Size > 0
+                            && existingByName.TryGetValue(lookup, out storedId))
+                        {
+                            // 复用已有副本：**不**登记清理（它可能正被别的任务使用，
+                            // 由本任务删掉会让那边在途分片全部回源失败），只用于本次取链。
+                            reused = true;
+                            existingByName.Remove(lookup);
+                            Report("[迅雷] 复用中转副本，不再重复转存：" + f.Name);
+                        }
+                        if (string.IsNullOrEmpty(storedId))
+                        {
+                            storedId = await RestoreShareFileAsync(shareRef, pct, f, tempFolderId,
+                                cancel).ConfigureAwait(false);
+                            if (!string.IsNullOrEmpty(storedId))
+                                trash.Add(storedId);
+                        }
                         if (string.IsNullOrEmpty(storedId))
                         {
                             lastErr = string.Format("「{0}」转存后未返回文件 ID", f.Name);
                             continue;
                         }
-                        trash.Add(storedId);
 
                         var res = await FetchFileDetailAsync(storedId, cancel).ConfigureAwait(false);
 
@@ -666,9 +727,13 @@ namespace GeZi.Providers.Xunlei
                             Sha1 = f.Sha1,
                             Sha256 = f.Sha256,
                             // 这个 id 从此刻起归调用方管：下载结束由它调 CleanupStoredAsync 删。
-                            StoredId = storedId,
+                            // 复用的副本不归本任务清理（可能还有别的任务在用），只写回 ReusedStoredId。
+                            StoredId = reused ? null : storedId,
+                            StoredFileId = storedId,
+                            ReusedStoredId = reused ? storedId : null,
                         });
-                        handedOffIds.Add(storedId);
+                        if (!reused)
+                            handedOffIds.Add(storedId);
                     }
                     catch (OperationCanceledException)
                     {
@@ -836,10 +901,35 @@ namespace GeZi.Providers.Xunlei
         }
 
         /// <summary>批量删除自己网盘里的文件（转存后清理用）。</summary>
+        /// <remarks>
+        /// 2026-12-26 上游（issue #63）：迅雷的 files:batchDelete 只对**已在回收站**的文件生效，
+        /// 直接调它不会释放空间（转存副本一直占着云盘，把账号顶出登录态）。
+        /// 参照 LinkSwift 的清理流程：先逐个 PATCH /files/{id}/trash 移进回收站，再 batchDelete 永久删除。
+        /// </remarks>
         private async Task BatchDeleteAsync(IList<string> ids, CancellationToken cancel)
         {
             if (ids == null || ids.Count == 0)
                 return;
+
+            var trashMethod = new HttpMethod("PATCH");
+            foreach (string id in ids)
+            {
+                if (string.IsNullOrEmpty(id)) continue;
+                try
+                {
+                    await SendWithCaptchaAsync(
+                        _apiBase + "/drive/v1/files/" + Uri.EscapeDataString(id) + "/trash",
+                        null, trashMethod, null, cancel).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // 已在回收站/已删除的文件 trash 会报错：继续走 batchDelete，由它给最终结论。
+                }
+            }
 
             var idArray = new object[ids.Count];
             for (int i = 0; i < ids.Count; i++)
@@ -899,6 +989,61 @@ namespace GeZi.Providers.Xunlei
                 _lastError = "清理转存临时文件失败：" + ex.Message;
             }
         }
+        /// <summary>
+        /// 清空「为取直链而转存」的临时文件夹（<c>GeZi</c>），返回删掉的文件数（上游 2026-12-20）。
+        /// <para>
+        /// 只用于**没有活任务**时的历史残留清理：旧版每次取链/换链都无条件转存，
+        /// 迅雷遇同名自动改名成 <c>(1)(2)(3)…</c>，一个任务能在网盘里堆五份。
+        /// 正在下载的任务可能还用着里面的文件，调用方必须先确认没有活任务。
+        /// </para>
+        /// </summary>
+        public async Task<int> PurgeTempFolderAsync(CancellationToken cancel = default)
+        {
+            string tempId;
+            try
+            {
+                tempId = await FindRootFolderAsync(XunleiConstants.TempFolderName, cancel)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _lastError = "查找迅雷中转文件夹失败：" + ex.Message;
+                return 0;
+            }
+            if (string.IsNullOrEmpty(tempId))
+                return 0;
+
+            try
+            {
+                var listing = await ListOwnDirAsync(tempId, cancel).ConfigureAwait(false);
+                if (listing == null || listing.Count == 0)
+                    return 0;
+                var ids = new List<string>();
+                foreach (var e in listing)
+                {
+                    if (e != null && !string.IsNullOrEmpty(e.Fid) && !e.IsDir)
+                        ids.Add(e.Fid);
+                }
+                if (ids.Count == 0)
+                    return 0;
+                await BatchDeleteAsync(ids, cancel).ConfigureAwait(false);
+                return ids.Count;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _lastError = "清空迅雷中转文件夹失败：" + ex.Message;
+                return 0;
+            }
+        }
+
         /// <summary>
         /// 诊断出口（取链部分失败等），由上层挂到日志（只进 GeZi.log 与诊断包）。
         /// <para>
@@ -1712,19 +1857,30 @@ namespace GeZi.Providers.Xunlei
             try
             {
                 _lastCaptchaError = "";
+                // 2026-12-27 上游：App 路线的 captcha_sign 必须用 32 位 hex 安卓设备号；
+                // 用网页设备号 wdi10.… 算签名 → 服务端 400 invalid captcha_sign（device not match）。
+                // 只有网页号、没有 App 号时直接报缺号，不再拿网页号去撞必败的签名。
+                string appDev = !string.IsNullOrEmpty(_appDeviceId)
+                    ? _appDeviceId
+                    : (XunleiProtocol.IsIdentifier(_deviceId) ? _deviceId : "");
+                if (string.IsNullOrEmpty(appDev))
+                {
+                    _lastCaptchaError = "缺少 App 设备号（无法走 App 验证码路线）";
+                    return "";
+                }
                 string ts = XunleiProtocol.NowTimestamp();
                 var body = new Dictionary<string, object>
                 {
                     { "client_id", XunleiConstants.AppClientId },
                     { "action", action },
-                    { "device_id", _deviceId },
+                    { "device_id", appDev },
                     { "redirect_uri", "xlaccsdk01://xunlei.com/callback?state=harbor" },
                     { "meta", new Dictionary<string, object>
                         {
                             { "client_version", XunleiConstants.AppVersion },
                             { "package_name", XunleiConstants.AppPackageName },
                             { "timestamp", ts },
-                            { "captcha_sign", XunleiProtocol.CaptchaSign(_deviceId, ts) },
+                            { "captcha_sign", XunleiProtocol.CaptchaSign(appDev, ts) },
                             { "user_id", ResolveUserId() },
                         }
                     },
@@ -1737,7 +1893,7 @@ namespace GeZi.Providers.Xunlei
                     req.Headers.TryAddWithoutValidation("User-Agent", XunleiConstants.AppUa);
                     req.Headers.TryAddWithoutValidation("Accept", "application/json;charset=UTF-8");
                     req.Headers.TryAddWithoutValidation("X-Client-Id", XunleiConstants.AppClientId);
-                    req.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
+                    req.Headers.TryAddWithoutValidation("X-Device-Id", appDev);
                     req.Headers.TryAddWithoutValidation("X-Client-Version", XunleiConstants.AppVersion);
                     req.Content = new StringContent(PanJson.Serialize(body),
                         System.Text.Encoding.UTF8, "application/json");

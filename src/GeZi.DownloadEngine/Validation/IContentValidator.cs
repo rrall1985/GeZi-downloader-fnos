@@ -94,6 +94,12 @@ public sealed class VerifyOutcome
     public bool HashMismatch { get; set; }
 
     /// <summary>
+    /// 校验没过但**可以续传**（覆盖不全：还差字节/不连续/长度不到，上游 2026-12-10）。
+    /// 这类失败绝不能清续传——数据本身没问题，只是还有分片没写满。
+    /// </summary>
+    public bool Resumable { get; set; }
+
+    /// <summary>
     /// 有<b>正面证据</b>：真的算过哈希且相符（长度若提供也必须相符）。
     /// <para>
     /// 🚨 2026-12 新增，是界面/日志判断「能不能写『已校验』」的<b>唯一</b>正确判据。
@@ -116,6 +122,12 @@ public sealed class VerifyOutcome
     public static VerifyOutcome Fail(string algorithm, string message)
     {
         return new VerifyOutcome { Ok = false, Algorithm = algorithm, Message = message };
+    }
+
+    /// <summary>覆盖不全类失败：没下完而不是下错了，保留续传重新取链接着下。</summary>
+    public static VerifyOutcome FailResumable(string algorithm, string message)
+    {
+        return new VerifyOutcome { Ok = false, Algorithm = algorithm, Message = message, Resumable = true };
     }
 
     public static VerifyOutcome Skip(string message)

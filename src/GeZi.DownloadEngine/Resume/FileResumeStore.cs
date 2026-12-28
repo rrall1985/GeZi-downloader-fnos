@@ -96,6 +96,28 @@ public sealed class FileResumeStore : IResumeStore
             cancel);
     }
 
+    public Task ArchiveAsync(string key, string reason, CancellationToken cancel)
+    {
+        return Task.Run(
+            () =>
+            {
+                cancel.ThrowIfCancellationRequested();
+                string path = StatePathOf(key);
+                if (!File.Exists(path)) return;
+                // 归档名：原路径 + .stale-yyyyMMddHHmmss。什么都不删，只是让它不再被加载。
+                string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
+                string target = path + ".stale-" + stamp;
+                int n = 1;
+                while (File.Exists(target))
+                {
+                    target = path + ".stale-" + stamp + "-" + n;
+                    n++;
+                }
+                File.Move(path, target);
+            },
+            cancel);
+    }
+
     private static ResumeState LoadCore(string key, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();

@@ -173,6 +173,7 @@ namespace GeZi.DownloadEngine
             bool stallRefreshUsed = false;
             string currentUrl = job.Url;
             long expectedTotal = 0;
+            string lengthMismatchNotice = null;
             Exception finalFailure = null;
             bool wasCancelled = false;
             var sw = Stopwatch.StartNew();
@@ -384,7 +385,7 @@ namespace GeZi.DownloadEngine
                 //   夸克的多条直链在同一台 CDN 主机、UC/阿里按 IP 限速 —— 换链对这三家是纯空转，
                 //   实测夸克 30 MB/s 掉到 4.4 换链后速度一动不动。只有迅雷的多链可能跨节点。
                 GeZi.Core.Support.SlowHealAction healAction =
-                    GeZi.Core.Support.PanHealPolicy.ActionFor(job.PanKind);
+                    GeZi.Core.Support.PanHealPolicy.ActionFor(job.PanKind, job.EnableSpeedHeal);
 
                 var service = new DownloadService(options);
                 if (onServiceReady != null)
@@ -650,12 +651,17 @@ namespace GeZi.DownloadEngine
                                             else
                                             {
                                                 healFutileStreak++;
-                                                // 确认处于限速期：5 分钟后再试一次，没提速就再等 5 分钟。
-                                                nextHealAllowedUtc = DateTime.UtcNow.AddSeconds(LimitCooldownSeconds);
+                                                // 2026-12-10 上游：无效换链按次数指数退避（300 → 600 → 1200，封顶 1800）。
+                                                int backoff = LimitCooldownSeconds;
+                                                int steps = healFutileStreak - 1;
+                                                if (steps > 2) steps = 2;
+                                                for (int i = 0; i < steps; i++) backoff *= 2;
+                                                if (backoff > MaxLimitCooldownSeconds) backoff = MaxLimitCooldownSeconds;
+                                                nextHealAllowedUtc = DateTime.UtcNow.AddSeconds(backoff);
                                                 log?.Invoke("[诊断] 确认限速期：上一条均速 "
                                                     + (linkAvgBps / 1048576.0).ToString("0.0")
                                                     + " MB/s 没回到 " + (AbsoluteFloorBps / 1048576.0).ToString("0.0")
-                                                    + " MB/s，" + (LimitCooldownSeconds / 60) + " 分钟后再试一次换链"
+                                                    + " MB/s，" + (backoff / 60) + " 分钟后再试一次换链"
                                                     + (sameHost ? "（新链与当前链同一主机）" : "") + "。");
                                             }
                                             healFailStreak = 0;
@@ -929,9 +935,16 @@ namespace GeZi.DownloadEngine
                     }
                     else if (package.TotalFileSize > 0 && actualLen != package.TotalFileSize)
                     {
-                        failure = new LinkLengthMismatchException(string.Format(
-                            "下载完成但长度不符（期望 {0} 字节，实际 {1} 字节），疑似直链已过期返回了错误页。",
-                            package.TotalFileSize, actualLen));
+                        // 2026-12-26 上游：长度不符不重试、不判失败——文件已下完，
+                        // 重试纯属浪费时间；保留文件 + 提示，按完成处理。
+                        // （文件不存在 actualLen<0 仍是真失败，见上一分支。）
+                        lengthMismatchNotice = string.Format(
+                            "文件大小不符（期望 {0} 字节，实际 {1} 字节），已保留文件，未做补救。",
+                            package.TotalFileSize, actualLen);
+                        log?.Invoke("收尾长度不符（不重试，按完成处理）：" + lengthMismatchNotice);
+                        try { job.Notice?.Invoke(lengthMismatchNotice); } catch { }
+                        expectedTotal = actualLen;
+                        break;
                     }
                     else
                     {
@@ -1080,15 +1093,21 @@ namespace GeZi.DownloadEngine
                 log?.Invoke("融合引擎长度校验读文件失败：" + ex.Message);
             }
 
-            if (expect > 0 && actual != expect)
+            if (expect > 0 && actual != expect && actual >= 0)
             {
-                log?.Invoke(string.Format("融合引擎长度不符：期望 {0}，实际 {1}", expect, actual));
+                // 同上：长度不符不重试、不判失败，保留文件 + 提示。
+                lengthMismatchNotice = string.Format(
+                    "文件大小不符（期望 {0} 字节，实际 {1} 字节），已保留文件，未做补救。",
+                    expect, actual);
+                log?.Invoke("融合引擎长度不符（不重试，按完成处理）：期望 " + expect + "，实际 " + actual);
+                try { job.Notice?.Invoke(lengthMismatchNotice); } catch { }
+            }
+            else if (expect > 0 && actual < 0)
+            {
                 return new DownloadResult
                 {
                     Ok = false,
-                    Message = string.Format(
-                        "下载完成但文件长度不符（期望 {0} 字节，实际 {1} 字节），已保留续传信息，请重试。",
-                        expect, actual < 0 ? 0 : actual),
+                    Message = "下载完成但目标文件不存在（可能被移动/删除，或磁盘已离线）。",
                 };
             }
 
@@ -1103,6 +1122,10 @@ namespace GeZi.DownloadEngine
             string speedText = secs > 0.1 && actual > 0
                 ? string.Format("平均 {0:0.00} MB/s", actual / 1048576.0 / secs)
                 : "";
+            if (!string.IsNullOrEmpty(lengthMismatchNotice))
+                speedText = string.IsNullOrEmpty(speedText)
+                    ? lengthMismatchNotice
+                    : speedText + "；" + lengthMismatchNotice;
             return new DownloadResult { Ok = true, Message = speedText };
         }
 
@@ -1248,6 +1271,10 @@ namespace GeZi.DownloadEngine
                 ParallelDownload = true,
                 ChunkCount = eff,
                 ParallelCount = eff,
+                // 2026-12-21 上游：限速自适应按网盘分家 + 用户并发值（恢复用）+ UI 提示回调。
+                PanKind = job.PanKind,
+                UserParallelCount = eff,
+                Notice = job.Notice,
                 MaximumMemoryBufferBytes = memBufferBytes,
                 // 0 = 不限速（setter 会把 <=0 归成 long.MaxValue）。
                 // 用户开了「全局限速」时由这里压住出口带宽，家里其他设备才不被拖死。
@@ -1315,7 +1342,8 @@ namespace GeZi.DownloadEngine
                     ? H2SlowFloorBps
                     : (job.SlowFloorBps > 0 ? job.SlowFloorBps : 16L * 1024),
                 LowestSpeedLimitSeconds = 10,
-                MaxSpeedReconnects = 3,
+                // 2026-12-21 上游：h2（夸克/UC）三条直链同主机，换连接只是重新握手，额度降到 2。
+                MaxSpeedReconnects = job.UseH2 ? 2 : 3,
                 // 2026-11-22 已撤销「同主机 1500ms 退避」：
                 //    用户实测共写 512 路时日志里「慢连接换连接（1500ms 退避）」成片出现
                 //    （同类 163 / 350 条已合并），每次换完还要空等 1.5 秒 ——
@@ -1332,7 +1360,11 @@ namespace GeZi.DownloadEngine
                 // max(12KB/s, 中位数×0.5) 里中位数只有 10KB/s，永远取到 12KB/s。
                 // 降到 2KB/s 后判据由「中位数 × PreemptSpeedRatio」主导：
                 // 全员 10KB/s → 阈值 5KB/s → 全员合格；真掉队的照抓。
-                PreemptMinBps = job.UseH2 ? H2SlowFloorBps : 12L * 1024,
+                // 2026-12-21 上游：非 h2 判慢下限按网盘分家（FloorBpsFor / 并发），不再统一 12KB。
+                PreemptMinBps = job.UseH2
+                    ? H2SlowFloorBps
+                    : Math.Max(2L * 1024,
+                        (long)(GeZi.Core.Support.PanHealPolicy.FloorBpsFor(job.PanKind) / Math.Max(1, eff))),
                 // 🚨🚨 2026-11-21：h2 下把「慢」的相对判据压到地板，实质等于停掉抢占。
                 //
                 // 抢占的全部收益建立在「换一条 TCP 连接可能落到更快的边缘节点」上 —— 这是
@@ -1522,7 +1554,8 @@ namespace GeZi.DownloadEngine
             // 「200 + 错误页」是我们自己造出来的伪异常，没有状态码可看，直接认它。
             if (ex is LinkLengthMismatchException)
             {
-                return LinkRefreshReason.LengthMismatch;
+                // 2026-12-26 上游：长度不符不重取链（文件已下完，重试浪费时间）。
+                return LinkRefreshReason.None;
             }
 
             // 停滞看门狗：同样没有状态码，但现象等价于「这条链已经取不动数据了」。
@@ -1663,6 +1696,9 @@ namespace GeZi.DownloadEngine
         /// 速度从没回升 —— 5 分钟一次既保留「配额回来了能抓住」的机会，又不再自伤。
         /// </remarks>
         private const int LimitCooldownSeconds = 300;
+
+        /// <summary>限速期冷却封顶（秒）：无效换链指数退避 300→600→1200，封顶 1800（上游 2026-12-10）。</summary>
+        private const int MaxLimitCooldownSeconds = 1800;
 
         /// <summary>换链有效之后，距离下一次允许换链的最小间隔（秒）。</summary>
         private const int MinHealIntervalSeconds = 60;

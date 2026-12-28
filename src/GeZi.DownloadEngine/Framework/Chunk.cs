@@ -71,6 +71,15 @@ public class Chunk
     /// </summary>
     public int SpeedReconnectCount { get; set; }
 
+    /// <summary>该分片因 502/503/504 换链的次数（有进展清零，防 503 零退避死循环，上游 2026-12-23）。</summary>
+    public int TransientRefreshCount;
+
+    /// <summary>
+    /// 连续多少个采样窗口「一个字节都没读到」（0 B/s，上游 R-4 2026-12-10）。
+    /// 要求连续 2 个窗口都为 0 才换连接，单个窗口抖动/慢启动首包延迟不算。
+    /// </summary>
+    public int ZeroSpeedWindows;
+
     /// <summary>
     /// 2026-11-05 新增：**外部请求换连接**的标志（由 <c>PreemptRound</c> 置位）。
     ///
@@ -136,6 +145,21 @@ public class Chunk
         return Interlocked.Exchange(ref _forcedReconnectRequested, 0) != 0;
     }
 
+    /// <summary>0 B/s 强制换连接标记（绕开限速期抑制与全局限速闸门，仍受每片换连接次数上限约束，上游 2026-12-27 卡 99% 修复）。</summary>
+    private int _zeroSpeedReconnectRequested;
+
+    /// <summary>0 B/s 强制换连接：由抢占监控在全员 0 B/s 时置位。</summary>
+    public void RequestZeroSpeedReconnect()
+    {
+        Interlocked.Exchange(ref _zeroSpeedReconnectRequested, 1);
+    }
+
+    /// <summary>读取并清除 0 B/s 强制换连接标记。</summary>
+    public bool TakeZeroSpeedReconnect()
+    {
+        return Interlocked.Exchange(ref _zeroSpeedReconnectRequested, 0) != 0;
+    }
+
     /// <summary>
     /// Length of current chunk. 
     /// When the chunk length is zero, the file is open to receive new bytes
@@ -190,6 +214,8 @@ public class Chunk
         Position = 0;
         FailoverCount = 0;
         NoProgressRounds = 0;
+        TransientRefreshCount = 0;
+        ZeroSpeedWindows = 0;
         ClearCooldown();
     }
 
@@ -222,6 +248,7 @@ public class Chunk
     public void TouchProgress()
     {
         NoProgressRounds = 0;
+        TransientRefreshCount = 0;
     }
 
     /// <summary>以当前 <see cref="Position"/> 为基线记一次「本轮无进展」。</summary>

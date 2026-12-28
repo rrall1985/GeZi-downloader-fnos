@@ -45,6 +45,28 @@ public class DownloadService : AbstractDownloadService
         {
             // 存储层已释放时调不到，忽略：暂停语义仍由基类的 PauseToken 保证。
         }
+
+        // 2026-12-13 上游：光停写队列不够，网络侧还要立刻断。
+        // 限速期每条在途请求还剩几十 KB，几百条合计几十 MB，排空要几分钟，
+        // 体感就是「暂停了还在下」。给在飞分片打强制换连接标记，ReadStream
+        // 下一轮消费时立刻断流；已收字节都在 Chunk.Position 里，恢复后从断点续。
+        // 断流后 worker 会在建连前等暂停（DownloadChunk/ChunkDownloader），不会重连。
+        try
+        {
+            var active = _activeChunks;
+            if (active != null)
+            {
+                foreach (var kv in active)
+                {
+                    Chunk c = kv.Value;
+                    if (c != null && !c.IsDownloadCompleted()) c.RequestForcedReconnect();
+                }
+            }
+        }
+        catch
+        {
+            // 尽力而为：拿不到 active 就退回闸门式暂停（读完当前缓冲再阻塞）。
+        }
     }
 
     /// <summary>恢复：worker 与写盘队列一起恢复。</summary>
@@ -123,6 +145,151 @@ public class DownloadService : AbstractDownloadService
     private long _stallLastBytes = -1;
     private DateTime _stallLastAdvanceUtc = DateTime.UtcNow;
     private bool _stallAbortRequested;
+    private long _lowSpeedStartBytes = -1;
+    private DateTime _lowSpeedStartUtc = DateTime.UtcNow;
+    private int _zeroSpeedHealUsed;
+    private DateTime _zeroSpeedSinceUtc = DateTime.MinValue;
+
+    /// <summary>
+    /// 当前在飞分片（由 ParallelDownloadWithPreemption 维护）。暂停时用它立刻断流。
+    /// </summary>
+    private ConcurrentDictionary<string, Chunk> _activeChunks;
+
+    // ---- 限速自适应降并发（上游 2026-12-21）----
+    // 与收尾 _climbCap / 公平配额 LiveParallelCap 分开记，取片时三者取小，互不覆盖。
+    private volatile bool _throttleMode;
+    private volatile int _throttleCap;
+    private int _slowBelowFloorRounds;
+    private DateTime _throttleEnteredUtc;
+    private double _throttleBaselineBps;
+    private bool _throttleIneffective;
+
+    /// <summary>收尾门槛（剩余字节）按文件大小自适应：总长 1%，夹在 1MB~256MB（上游 2026-12-27）。</summary>
+    internal static long EndgameBytesFor(long totalFileSize)
+    {
+        if (totalFileSize <= 0) return 1024L * 1024;
+        long v = totalFileSize / 100;
+        if (v < 1024L * 1024) v = 1024L * 1024;
+        if (v > 256L * 1024 * 1024) v = 256L * 1024 * 1024;
+        return v;
+    }
+
+    /// <summary>停滞中止按文件大小自适应（120~360 秒，上游 2026-12-27）。</summary>
+    internal static int StallAbortSecondsFor(long totalFileSize)
+    {
+        if (totalFileSize <= 0) return StallAbortSeconds;
+        double gb = totalFileSize / (1024.0 * 1024.0 * 1024.0);
+        int v = (int)(120 + gb * 6);
+        if (v < 120) v = 120;
+        if (v > 360) v = 360;
+        return v;
+    }
+
+    /// <summary>低速中止持续时长按文件大小自适应（60~180 秒）。</summary>
+    internal static int LowSpeedAbortSecondsFor(long totalFileSize)
+    {
+        if (totalFileSize <= 0) return 180;
+        double gb = totalFileSize / (1024.0 * 1024.0 * 1024.0);
+        int v = (int)(60 + gb * 30);
+        if (v < 60) v = 60;
+        if (v > 180) v = 180;
+        return v;
+    }
+
+    /// <summary>0 B/s 换链等待按文件大小自适应（15~60 秒）。</summary>
+    internal static int ZeroSpeedHealSecondsFor(long totalFileSize)
+    {
+        if (totalFileSize <= 0) return 30;
+        double gb = totalFileSize / (1024.0 * 1024.0 * 1024.0);
+        int v = (int)(15 + gb * 15);
+        if (v < 15) v = 15;
+        if (v > 60) v = 60;
+        return v;
+    }
+
+    /// <summary>低速中止的「预计剩余时间」上限按文件大小自适应（15 分钟~1 小时）。</summary>
+    internal static int MaxRemainingSecondsFor(long totalFileSize)
+    {
+        if (totalFileSize <= 0) return 3600;
+        double mb = totalFileSize / (1024.0 * 1024.0);
+        int v = (int)(mb * 30);
+        if (v < 900) v = 900;
+        if (v > 3600) v = 3600;
+        return v;
+    }
+
+    /// <summary>限速降并发目标：夸克/UC 降到 1/4（下限 64），阿里 1/2（下限 32），迅雷不动。</summary>
+    internal static int ThrottleReducedCapFor(int panKind, int userParallel)
+    {
+        if (userParallel <= 0) return 0;
+        if (panKind == (int)GeZi.Core.Api.PanKind.Quark
+            || panKind == (int)GeZi.Core.Api.PanKind.Uc)
+            return Math.Max(64, userParallel / 4);
+        if (panKind == (int)GeZi.Core.Api.PanKind.Aliyun)
+            return Math.Max(32, userParallel / 2);
+        return userParallel;
+    }
+
+    /// <summary>给用户一条提示（日志 + 宿主回调），限速/恢复这类状态变化必须让人看见。</summary>
+    private void Notify(string message)
+    {
+        _logger?.LogInfo(message);
+        try
+        {
+            Action<string> notice = Options.Notice;
+            if (notice != null)
+                notice(message);
+        }
+        catch
+        {
+            // 提示失败不影响下载本身。
+        }
+    }
+
+    /// <summary>
+    /// 进入限速自适应：把可领活的 worker 上限压下来（只限制新领活，超额在飞由
+    /// ChunkDownloader 的 shouldPause 主动退出回队），同时暂停 H2 连接退役。
+    /// </summary>
+    private void EnterThrottleMode(double baselineBps)
+    {
+        if (_throttleMode)
+            return;
+        int user = Options.UserParallelCount > 0 ? Options.UserParallelCount : Options.ParallelCount;
+        if (_throttleIneffective)
+        {
+            Notify("限速中（该网盘降并发无效，保持 " + user + " 并发）");
+            return;
+        }
+        _throttleMode = true;
+        _throttleEnteredUtc = DateTime.UtcNow;
+        _throttleBaselineBps = baselineBps;
+        Options.SuppressRetire = true;
+        H2ChunkTransport.AddSuppressRetire(true);
+
+        int reduced = ThrottleReducedCapFor(Options.PanKind, user);
+        if (reduced > 0 && reduced < user)
+        {
+            _throttleCap = reduced;
+            Notify("限速：并发 " + user + "→" + reduced);
+        }
+    }
+
+    /// <summary>限速缓解：并发升回用户设置值，恢复退役。</summary>
+    private void ExitThrottleMode()
+    {
+        if (!_throttleMode)
+            return;
+        _throttleMode = false;
+        Options.SuppressRetire = false;
+        H2ChunkTransport.AddSuppressRetire(false);
+
+        int user = Options.UserParallelCount > 0 ? Options.UserParallelCount : Options.ParallelCount;
+        if (_throttleCap != 0)
+        {
+            _throttleCap = 0;
+            Notify("限速解除：并发 " + user);
+        }
+    }
 
     // ---- 慢连接抢占切出来的分片 ----
     // 抢占会「先改原分片 End，再把后半段作为新 Chunk 入队」，但 Package.Chunks 是规划阶段
@@ -411,6 +578,28 @@ public class DownloadService : AbstractDownloadService
             // （实测现象：取消后既没有 .geziresume，又报「未校验」）。
             _globalCancellationTokenSource.Token.ThrowIfCancellationRequested();
 
+            // 收尾守卫（上游 2026-12-10）：全局没被取消 **不等于** 已经下完。
+            // 换链全断/掉队换连接用尽额度后 worker 循环会退出，只剩几百 KB 没下满的
+            // 分片会被当成「下完了」送进校验，判失败并清掉几十 GB 续传。
+            // 没下完就再开一轮（最多 3 轮）；仍不完整抛 LinkStalledException（可续）。
+            for (int guardRound = 0; guardRound < 3 && !AllChunksDone(); guardRound++)
+            {
+                _logger?.LogWarning("收尾守卫：仍有分片没有下满，继续下载（第 "
+                    + (guardRound + 1) + "/3 轮）");
+                if (Options.ParallelDownload)
+                    await ParallelDownload(_pauseTokenSource.Token).ConfigureAwait(false);
+                else
+                    await SerialDownload(_pauseTokenSource.Token).ConfigureAwait(false);
+                _globalCancellationTokenSource.Token.ThrowIfCancellationRequested();
+            }
+            if (!AllChunksDone())
+            {
+                var incomplete = new LinkStalledException(
+                    "还有分片没有下满（网络阶段提前结束），已保留续传记录，将重新取链接着下。");
+                _logger?.LogError(incomplete, "收尾守卫：分片仍未下满，拒绝进入内容校验。");
+                throw incomplete;
+            }
+
             // 收尾：停保存器 → 最终保存 → 校验内容 → 清续传
             await StopResumeSaverAsync().ConfigureAwait(false);
             await SaveResumeSnapshotAsync(CancellationToken.None, finalSave: true).ConfigureAwait(false);
@@ -540,6 +729,15 @@ public class DownloadService : AbstractDownloadService
 
             if (!verify.Ok)
             {
+                // 覆盖不全（还差字节/不连续/长度不到）是「没下完」不是「下错了」：
+                // 绝不能清续传，保留记录重新取链接着下（上游 2026-12-10）。
+                if (verify.Resumable)
+                {
+                    var incomplete = new LinkStalledException(verify.Message
+                        + "（续传记录已保留，重新取链后会接着下）");
+                    _logger?.LogError(incomplete, "内容校验未通过但可以续传，保留续传记录。");
+                    throw incomplete;
+                }
                 // 内容不对：续传状态已无意义，必须清掉，否则下次接着往坏文件里续
                 await ClearResumeAsync().ConfigureAwait(false);
                 throw new InvalidDataException(verify.Message);
@@ -591,7 +789,7 @@ public class DownloadService : AbstractDownloadService
             if (_stallAbortRequested)
             {
                 var stalled = new LinkStalledException(
-                    "连续 " + (StallAbortSeconds / 60) + " 分钟没有任何字节落盘：最后几个分片的请求被服务端反复拒绝，"
+                    "连续约 " + Math.Max(1, StallAbortSecondsFor(Package != null ? Package.TotalFileSize : 0) / 60) + " 分钟没有任何字节落盘：最后几个分片的请求被服务端反复拒绝，"
                     + "直链多半已经失效。进度已保留，重新取链或点「重试下载」可以接着下。");
                 _logger?.LogError(stalled, "本次下载因长期无进展被中止，交由上层重新取链。");
                 // 走引擎自己的终态通道（而不是直接抛）：这条路径会刷盘、释放 Storage、
@@ -607,16 +805,15 @@ public class DownloadService : AbstractDownloadService
         {
             await StopResumeSaverAsync().ConfigureAwait(false);
 
-            // 资源变更 / 区间不符 / 内容校验失败 → 分片表与目标文件都已不可信，清续传。
-            // 其它失败（网络抖动、CDN 503 超限）→ 保留续传，下次接着下。
+            // 续传文件永不主动删除（上游 2026-12-10 用户硬性条件）：只有任务完成
+            // 或用户手动「删除并移除」才清。资源变更/区间不符/校验失败也只写最终快照保留，
+            // 下次续传由 LoadResumeAsync 的位图/长度/指纹判据决定是否采信（不采信则归档）。
             if (exp is FatalChunkException || exp is InvalidDataException)
             {
-                await ClearResumeAsync().ConfigureAwait(false);
+                _logger?.LogWarning("本次失败不清续传（续传文件只能由任务完成或手动删除来清）："
+                    + exp.GetType().Name);
             }
-            else
-            {
-                await SaveResumeSnapshotAsync(CancellationToken.None, finalSave: true).ConfigureAwait(false);
-            }
+            await SaveResumeSnapshotAsync(CancellationToken.None, finalSave: true).ConfigureAwait(false);
 
             await SendDownloadCompletionSignal(DownloadStatus.Failed, exp).ConfigureAwait(false);
         }
@@ -632,6 +829,8 @@ public class DownloadService : AbstractDownloadService
 
     private async Task SendDownloadCompletionSignal(DownloadStatus state, Exception error = null)
     {
+        // 任务终态必须退出限速模式，配平 H2 暂停退役计数（否则别的任务永远不退役）。
+        try { ExitThrottleMode(); } catch { }
         var isCancelled = state == DownloadStatus.Stopped;
         Package.IsSaveComplete = state == DownloadStatus.Completed;
         Status = state;
@@ -671,6 +870,10 @@ public class DownloadService : AbstractDownloadService
     {
         Request first = _requestInstances != null ? _requestInstances.FirstOrDefault() : null;
         if (first == null) return false;
+        // 同一条链：地址没变，视为已切换，不触发「没拿到新直链→整轮重建」（上游 2026-12-23）。
+        if (first.Address != null
+            && string.Equals(first.Address.AbsoluteUri, address, StringComparison.Ordinal))
+            return true;
         return first.Redirect(address);
     }
 
@@ -691,9 +894,15 @@ public class DownloadService : AbstractDownloadService
     /// <returns>打上重连标记的分片数。</returns>
     public int RequestReconnectUnfinished()
     {
+        return RequestReconnectUnfinished(false);
+    }
+
+    /// <summary>force=true 时用强制重连（绕开限速期抑制与全局限速闸门），供 0 B/s 换链使用（上游 2026-12-27）。</summary>
+    public int RequestReconnectUnfinished(bool force)
+    {
         int n = 0;
         Chunk[] chunks = Package != null ? Package.Chunks : null;
-        bool forced = Options.StorageMode == StorageMode.Sequential;
+        bool forced = force || Options.StorageMode == StorageMode.Sequential;
 
         // 2026-11-22：顺序写时把「已刷盘 / 窗口内待写」记一行，换链后能直接看出
         // 有多少数据悬在内存窗口里（那也是「断流后磁盘不动」期间的真实数据量）。
@@ -1432,7 +1641,7 @@ public class DownloadService : AbstractDownloadService
             _logger?.LogWarning(string.Format(
                 "续传状态的长度（{0}）与本次探测（{1}）不一致 → 这不是同一个文件，丢弃旧续传状态",
                 state.TotalBytes, totalBytes));
-            await ClearResumeAsync().ConfigureAwait(false);
+            await ArchiveResumeAsync("续传表与目标文件对不上").ConfigureAwait(false);
             return null;
         }
 
@@ -1473,7 +1682,7 @@ public class DownloadService : AbstractDownloadService
             _logger?.LogWarning(string.Format(
                 "资源标识与本地指纹都对不上（标识 {0} → {1}，指纹 {2} → {3}）→ 这不是同一个文件，丢弃旧续传状态重下",
                 state.Validator, validatorValue, state.SourceKey, _sourceKeyValue));
-            await ClearResumeAsync().ConfigureAwait(false);
+            await ArchiveResumeAsync("续传表与目标文件对不上").ConfigureAwait(false);
             return null;
         }
         if (!string.IsNullOrEmpty(state.Validator) && !string.IsNullOrEmpty(validatorValue)
@@ -1501,7 +1710,7 @@ public class DownloadService : AbstractDownloadService
             _logger?.LogWarning(string.Format(
                 "源文件指纹不一致（旧 {0} / 新 {1}）→ 这不是同一个源文件，丢弃旧续传状态重下",
                 state.SourceKey, _sourceKeyValue));
-            await ClearResumeAsync().ConfigureAwait(false);
+            await ArchiveResumeAsync("续传表与目标文件对不上").ConfigureAwait(false);
             return null;
         }
 
@@ -1515,7 +1724,7 @@ public class DownloadService : AbstractDownloadService
             _logger?.LogWarning(string.Format(
                 "续传位图还在，但本地数据文件不存在或不完整（位图需要 {0} 字节，磁盘上 {1} 字节）→ 作废位图，整份重下",
                 needed, actual < 0 ? -1 : actual));
-            await ClearResumeAsync().ConfigureAwait(false);
+            await ArchiveResumeAsync("续传表与目标文件对不上").ConfigureAwait(false);
             return null;
         }
 
@@ -1848,6 +2057,8 @@ public class DownloadService : AbstractDownloadService
             if (IsPaused)
             {
                 _stallLastBytes = -1;
+                _lowSpeedStartBytes = -1;
+                _zeroSpeedSinceUtc = DateTime.MinValue;
                 return;
             }
 
@@ -1860,6 +2071,8 @@ public class DownloadService : AbstractDownloadService
             {
                 // 合并/写盘/校验：任务在正常干活，只是没有网络字节。
                 _stallLastBytes = -1;
+                _lowSpeedStartBytes = -1;
+                _zeroSpeedSinceUtc = DateTime.MinValue;
                 return;
             }
             if (package.TotalFileSize <= 0)
@@ -1887,20 +2100,106 @@ public class DownloadService : AbstractDownloadService
                 // 存储读长度失败不影响判据：退回只用网络侧字节数
             }
 
-            if (_stallLastBytes < 0 || done > _stallLastBytes)
+            long total = package.TotalFileSize;
+            long remaining = total - done;
+            if (remaining < 0) remaining = 0;
+
+            if (_stallLastBytes < 0)
             {
                 _stallLastBytes = done;
                 _stallLastAdvanceUtc = DateTime.UtcNow;
+                _lowSpeedStartBytes = -1;
+                _zeroSpeedSinceUtc = DateTime.MinValue;
                 return;
             }
 
-            if ((DateTime.UtcNow - _stallLastAdvanceUtc).TotalSeconds < StallAbortSeconds)
+            if (done > _stallLastBytes)
+            {
+                // 2026-12-27 上游卡 99% 修复：低速中止 —— 只在收尾阶段启用，
+                // 按「预计剩余时间」判，避免误杀正常慢速。收尾磨几小时不如换链重来。
+                long endgameBytes = EndgameBytesFor(total);
+                if (remaining > 0 && remaining <= endgameBytes)
+                {
+                    double dt = Math.Max(0.001, (DateTime.UtcNow - _stallLastAdvanceUtc).TotalSeconds);
+                    double bps = (done - _stallLastBytes) / dt;
+                    int maxRemainSec = MaxRemainingSecondsFor(total);
+                    if (bps > 0 && remaining / bps > maxRemainSec)
+                    {
+                        if (_lowSpeedStartBytes < 0)
+                        {
+                            _lowSpeedStartBytes = done;
+                            _lowSpeedStartUtc = DateTime.UtcNow;
+                        }
+                        else if ((DateTime.UtcNow - _lowSpeedStartUtc).TotalSeconds >= LowSpeedAbortSecondsFor(total))
+                        {
+                            _stallAbortRequested = true;
+                            _logger?.LogError("低速中止：收尾阶段预计还要 "
+                                + ((long)(remaining / bps)) + " 秒（速度 " + bps.ToString("F0")
+                                + " B/s，已完成 " + done + "/" + total + " 字节），超过上限 "
+                                + maxRemainSec + " 秒。进度全部保留，接下来会重新取一张链再试。");
+                            try { _globalCancellationTokenSource.Cancel(); } catch { }
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        _lowSpeedStartBytes = -1;
+                    }
+                }
+                else
+                {
+                    _lowSpeedStartBytes = -1;
+                }
+
+                _stallLastBytes = done;
+                _stallLastAdvanceUtc = DateTime.UtcNow;
+                _zeroSpeedSinceUtc = DateTime.MinValue;
+                return;
+            }
+
+            // done 没有增长（0 B/s）—— 先按文件大小等一会儿，再尝试换链一次（每任务仅一次）。
+            if (_zeroSpeedSinceUtc == DateTime.MinValue)
+                _zeroSpeedSinceUtc = DateTime.UtcNow;
+
+            int healSec = ZeroSpeedHealSecondsFor(total);
+            if ((DateTime.UtcNow - _zeroSpeedSinceUtc).TotalSeconds >= healSec
+                && Interlocked.CompareExchange(ref _zeroSpeedHealUsed, 1, 0) == 0)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        string fresh = await Options.TryRefreshLinkAsync(CancellationToken.None).ConfigureAwait(false);
+                        Request first = _requestInstances != null ? _requestInstances.FirstOrDefault() : null;
+                        if (!string.IsNullOrEmpty(fresh) && first != null && first.Address != null
+                            && !string.Equals(fresh, first.Address.AbsoluteUri, StringComparison.Ordinal))
+                        {
+                            HotSwitchLink(fresh);
+                            int n = RequestReconnectUnfinished(true);
+                            _logger?.LogWarning("0 B/s 持续 " + healSec + " 秒：已换新直链并让 " + n
+                                + " 个未完成分片重连（每任务仅一次）。");
+                        }
+                        else
+                        {
+                            _logger?.LogWarning("0 B/s 持续 " + healSec
+                                + " 秒：重新取链没有拿到不同地址，继续等待停滞看门狗。");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogDebug("0 B/s 换链失败（不影响下载）：" + ex.Message);
+                    }
+                });
+            }
+
+            int stallSec = StallAbortSecondsFor(total);
+            if ((DateTime.UtcNow - _stallLastAdvanceUtc).TotalSeconds < stallSec)
             {
                 return;
             }
 
             _stallAbortRequested = true;
-            _logger?.LogError("停滞中止：" + StallAbortSeconds + " 秒没有任何字节落盘（已完成 "
+            _logger?.LogError("停滞中止：" + stallSec + " 秒没有任何字节落盘（已完成 "
                 + done + "/" + package.TotalFileSize + " 字节）。剩下的分片多半已经取不回来 —— "
                 + "直链过期，或 CDN 持续拒绝这几个区间。进度全部保留，接下来会重新取一张链再试。");
 
@@ -2280,6 +2579,24 @@ public class DownloadService : AbstractDownloadService
         }
     }
 
+    /// <summary>
+    /// 判据不匹配时的「归档」：把续传文件改名保留，绝不删除（上游 2026-12-10）。
+    /// </summary>
+    private async Task ArchiveResumeAsync(string reason)
+    {
+        _lastResumeSignature = 0;
+        if (string.IsNullOrEmpty(_resumeKey)) return;
+        try
+        {
+            await Options.ResumeStore.ArchiveAsync(_resumeKey, reason, CancellationToken.None).ConfigureAwait(false);
+            _logger?.LogWarning("续传表已归档保留（不删除）：" + reason);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("续传表归档失败（文件仍在原处）：" + ex.GetType().Name + " " + ex.Message);
+        }
+    }
+
     private async Task ClearResumeAsync()
     {
         // 续传被清空后必须让下一次保存真的落盘：签名归零 = 「还没存过」。
@@ -2492,7 +2809,7 @@ public class DownloadService : AbstractDownloadService
             if (!c.IsDownloadCompleted())
             {
                 long left = c.Length - Interlocked.Read(ref c.PositionRaw);
-                return VerifyOutcome.Fail("",
+                return VerifyOutcome.FailResumable("",
                     string.Format("文件没有下载完整：分片 [{0}, {1}] 还差 {2} 字节。请重新下载或续传。",
                         c.Start, c.End, left));
             }
@@ -2507,7 +2824,7 @@ public class DownloadService : AbstractDownloadService
         {
             if (c.Start != cursor)
             {
-                return VerifyOutcome.Fail("",
+                return VerifyOutcome.FailResumable("",
                     string.Format("文件内容不连续：期望从偏移 {0} 开始，实际分片从 {1} 开始。请重新下载。",
                         cursor, c.Start));
             }
@@ -2517,7 +2834,7 @@ public class DownloadService : AbstractDownloadService
         long expectEnd = Options.RangeLow + Package.TotalFileSize;
         if (cursor != expectEnd)
         {
-            return VerifyOutcome.Fail("",
+            return VerifyOutcome.FailResumable("",
                 string.Format("文件长度不符：分片只覆盖到 {0}，应为 {1}。请重新下载。", cursor, expectEnd));
         }
 
@@ -2675,6 +2992,7 @@ public class DownloadService : AbstractDownloadService
 
         // 活跃分片（正在下载的）：抢占监控要看它们的进度
         var active = new ConcurrentDictionary<string, Chunk>();
+        _activeChunks = active;
 
         // 🚨 2026-11-01（用户反馈「末段严重掉速、只能用极少线程」的**直接根因之一**）：
         //
@@ -2896,6 +3214,10 @@ public class DownloadService : AbstractDownloadService
                     int liveCap = Options.LiveParallelCap;
                     if (liveCap > 0 && (capNow <= 0 || liveCap < capNow))
                         capNow = liveCap;
+                    // 限速降并发 cap 同样取小（与收尾/公平配额互不覆盖）。
+                    int throttleCap = _throttleCap;
+                    if (throttleCap > 0 && (capNow <= 0 || throttleCap < capNow))
+                        capNow = throttleCap;
                     if (capNow > 0 && workerIndex >= capNow)
                     {
                         try { await Task.Delay(200, cancel).ConfigureAwait(false); }
@@ -2960,7 +3282,7 @@ public class DownloadService : AbstractDownloadService
                     try
                     {
                         var request = _requestInstances[0];
-                        await DownloadChunkNoSemaphore(chunk, request, pauseToken, _globalCancellationTokenSource)
+                        await DownloadChunkNoSemaphore(chunk, request, pauseToken, _globalCancellationTokenSource, workerIndex)
                             .ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
@@ -3340,7 +3662,17 @@ public class DownloadService : AbstractDownloadService
         //   现在只在「非收尾期」要求至少 2 个样本（1 个样本算不出中位数、
         //   也无法判断谁掉队）；收尾期允许 1 个样本，改用**绝对下限**判定 ——
         //   只剩一路时没有同伴可比，只能问「它是不是真的慢」。
-        bool endgameNow = active.Count <= Options.PreemptEndgameInflight;
+        // 2026-12-27 上游：收尾门槛按文件大小自适应（剩余 ≤ clamp(总长/100, 1MB, 256MB)），
+        // 不再固定「在飞 ≤ 3」——大文件最后几十 MB 也能享受收尾期 8 次换连接额度。
+        long totalRemain = 0;
+        foreach (var kv in active)
+        {
+            Chunk rc = kv.Value;
+            if (rc != null) totalRemain += RemainingOf(rc);
+        }
+        long endgameBytes = EndgameBytesFor(Package != null ? Package.TotalFileSize : 0);
+        bool endgameNow = active.Count <= Options.PreemptEndgameInflight
+            || (queue.Count == 0 && totalRemain <= endgameBytes);
         // 🚨🚨 2026-11-08 第三次修正：关闭「收尾放缓慢重连」。
         // 原来这行把 EndgameNow 同步给 ChunkDownloader，让收尾期重连成本从 1000ms 放大到 5000ms，
         // 想「让慢连接硬下完别反复重连」。但实测尾部正是靠「快速换连接 + 多路并行」才冲得动，
@@ -3377,8 +3709,9 @@ public class DownloadService : AbstractDownloadService
         var speedValues = new List<double>(speeds.Count);
         foreach (var s in speeds) speedValues.Add(s.Value);
         double median = GeZi.Core.Support.SlowWatchdog.Median(speedValues);
-        if (median <= 0)
-            return;
+        // 2026-12-27 上游：全员 0 B/s 不再直接 return —— 继续走整体限速判定与 0 B/s 强制换连接。
+        if (median < 0)
+            median = 0;
 
         // 把中位数写进动态阈值，供 ChunkDownloader 的看门狗使用。
         // 语义：判慢线 = 中位数 × DynamicSlowRatio（默认 0.5）。
@@ -3444,6 +3777,61 @@ public class DownloadService : AbstractDownloadService
             if (s.Value < threshold) slowCount++;
         }
 
+        // 2026-12-21 上游：按网盘掉速线判定「服务端限速」。
+        // h2 路径判慢阈值只有 2KB/s，限速后 4KB/s 不算慢，_overallSlow 永远不触发；
+        // 这里用各家实测上限（PanHealPolicy.FloorBpsFor）做总速线，独立判定。
+        double totalBpsNow = 0;
+        foreach (var s0 in speeds) totalBpsNow += s0.Value;
+        long panFloorBps = (long)GeZi.Core.Support.PanHealPolicy.FloorBpsFor(Options.PanKind);
+        if (speeds.Count >= 4 && totalBpsNow > 0 && totalBpsNow < panFloorBps)
+        {
+            _slowBelowFloorRounds++;
+            if (_slowBelowFloorRounds >= 5)
+                EnterThrottleMode(totalBpsNow);
+        }
+        else
+        {
+            _slowBelowFloorRounds = 0;
+            if (_throttleMode && totalBpsNow >= panFloorBps * 1.5)
+                ExitThrottleMode();
+        }
+
+        // 降并发之后要能升回去：试降 30 秒总速反而下降 >20% ⇒ 每连接限速，降了更慢，
+        // 升回并记住不再降；最长 60 秒到期升回观察，避免永远升不回的死锁。
+        if (_throttleMode)
+        {
+            double throttleSec = (DateTime.UtcNow - _throttleEnteredUtc).TotalSeconds;
+            if (throttleSec >= 30 && totalBpsNow < _throttleBaselineBps * 0.8)
+            {
+                _throttleIneffective = true;
+                ExitThrottleMode();
+                Notify("限速：降并发无效，已恢复");
+            }
+            else if (throttleSec >= 60)
+            {
+                ExitThrottleMode();
+            }
+        }
+
+        // 降并发期间把活跃大分片切到 1MB：大片在限速下要跑很久，
+        // 不切小，超额 worker 永远等不到「片完成」那一刻。
+        if (_throttleMode)
+        {
+            int throttleSplits = 0;
+            foreach (var kv in active)
+            {
+                if (throttleSplits >= 8)
+                    break;
+                Chunk big = kv.Value;
+                if (big == null || big.IsDownloadCompleted())
+                    continue;
+                long bigPos = Interlocked.Read(ref big.PositionRaw);
+                long bigRemain = big.End - (big.Start + bigPos) + 1;
+                if (bigRemain > 2L * 1024 * 1024 && TrySplitChunkTail(big, queue, 1024 * 1024))
+                    throttleSplits++;
+            }
+        }
+
         bool newlyLogged;
         bool skip = _overallSlow.Evaluate(
             speeds.Count, slowCount, active.Count,
@@ -3477,12 +3865,38 @@ public class DownloadService : AbstractDownloadService
             // 2026-11-21：整体限速时同时抑制「因慢而重连」—— 服务端按 IP 限速时，
             // 换连接只是再握一次手，换完还是慢，纯属自伤。
             Options.SuppressSlowReconnect = _overallSlow.Active;
+            // 2026-12-21 上游：整体限速时降并发 + 暂停退役，并提示用户。
+            // 2026-12-27：全员 0 B/s 不降并发（0 B/s 是卡住不是限速；降并发会减少换连接覆盖）。
+            if (_overallSlow.Active && totalBpsNow > 0)
+                EnterThrottleMode(totalBpsNow);
+
+            // 2026-12-27 上游：全员 0 B/s 时对 0 B/s 的片请求强制换连接
+            // （每轮最多 PreemptMaxPerRound 个，每片仍受 MaxSpeedReconnects 上限）。
+            if (totalBpsNow <= 0 && speeds.Count >= 2)
+            {
+                int zeroDone = 0;
+                foreach (var s in speeds)
+                {
+                    if (zeroDone >= Options.PreemptMaxPerRound)
+                        break;
+                    if (s.Value > 0)
+                        continue;
+                    Chunk zc;
+                    if (!active.TryGetValue(s.Key, out zc) || zc == null)
+                        continue;
+                    if (zc.SpeedReconnectCount >= Options.MaxSpeedReconnects)
+                        continue;
+                    zc.RequestZeroSpeedReconnect();
+                    zeroDone++;
+                }
+            }
             return;
         }
 
         if (_overallSlow.ClearLogged())
         {
             _logger?.LogInfo("整体限速已缓解，恢复慢连接抢占。");
+            ExitThrottleMode();
         }
         Options.OverallSlowActive = false;
         Options.SuppressSlowReconnect = false;
@@ -3516,7 +3930,11 @@ public class DownloadService : AbstractDownloadService
             // ① 优先换连接：只要这个分片还有换连接额度，就交给它自己重连。
             //    worker 在 ReadStream 的每轮循环开头会读到这个标志并主动断流。
             //    注意用 >= 而不是 >：达到上限后不再请求，避免无意义的重连风暴。
-            if (c.SpeedReconnectCount < Options.MaxSpeedReconnects)
+            // 2026-12-27 上游：加 ShouldReconnect 判据 —— 剩余太小（1 秒能下完）不换连接，
+            // 避免收尾期反而变慢；不换则落到下面切片分支。
+            if (c.SpeedReconnectCount < Options.MaxSpeedReconnects
+                && GeZi.Core.Support.SlowWatchdog.ShouldReconnect(
+                    s.Value, RemainingOf(c), GeZi.Core.Support.SlowWatchdog.ReconnectCostMs))
             {
                 c.RequestExternalReconnect();
                 done++;
@@ -3969,12 +4387,24 @@ public class DownloadService : AbstractDownloadService
     /// （worker 都在等信号量，队列里却没人在消费）。
     /// </summary>
     private async Task<Chunk> DownloadChunkNoSemaphore(Chunk chunk, Request request, PauseToken pause,
-        CancellationTokenSource cancellationTokenSource)
+        CancellationTokenSource cancellationTokenSource, int workerIndex = -1)
     {
-        ChunkDownloader chunkDownloader = new ChunkDownloader(chunk, Options, Package.Storage, _logger, Options.Transport);
+        // 2026-12-21 上游：限速降并发时，序号 >= 限速 cap 的 worker 读到下一块就退出（片回队）。
+        Func<bool> shouldPause = workerIndex >= 0
+            ? (Func<bool>)(() =>
+            {
+                int cap = _throttleCap;
+                return cap > 0 && workerIndex >= cap;
+            })
+            : null;
+        ChunkDownloader chunkDownloader = new ChunkDownloader(chunk, Options, Package.Storage, _logger,
+            Options.Transport, null, "", shouldPause);
         chunkDownloader.DownloadProgressChanged += OnChunkDownloadProgressChanged;
 
         cancellationTokenSource.Token.ThrowIfCancellationRequested();
+        // 2026-12-26 上游：暂停时建连前先等，暂停后不再建连。
+        while (pause.IsPaused)
+            await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
         return await chunkDownloader.Download(request, pause, cancellationTokenSource.Token).ConfigureAwait(false);
     }
 
@@ -3998,6 +4428,9 @@ public class DownloadService : AbstractDownloadService
     {
         ChunkDownloader chunkDownloader = new ChunkDownloader(chunk, Options, Package.Storage, _logger, Options.Transport);
         chunkDownloader.DownloadProgressChanged += OnChunkDownloadProgressChanged;
+        // 2026-12-26 上游：暂停时建连前先等（在占信号量之前，免得暂停占满名额）。
+        while (pause.IsPaused)
+            await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
         await _parallelSemaphore.WaitAsync(cancellationTokenSource.Token).ConfigureAwait(false);
         try
         {

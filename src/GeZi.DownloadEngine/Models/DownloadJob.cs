@@ -132,6 +132,15 @@ namespace GeZi.DownloadEngine
         /// </summary>
         public bool UseH2 { get; set; }
 
+        /// <summary>UI 提示回调（限速/恢复/长度不符时用，宿主注入；可为 null，上游 2026-12-21）。</summary>
+        public Action<string> Notice { get; set; }
+
+        /// <summary>
+        /// 降速自愈是否允许（上游 2026-12-13）。用户关掉「链接池换链加速」时宿主传 false：
+        /// 降速只记诊断不换链，只有直链失效才换链。默认 true 保持原行为。
+        /// </summary>
+        public bool EnableSpeedHeal { get; set; } = true;
+
         /// <summary>0 表示用默认线程数。</summary>
         public int Threads { get; set; } = 0;
 

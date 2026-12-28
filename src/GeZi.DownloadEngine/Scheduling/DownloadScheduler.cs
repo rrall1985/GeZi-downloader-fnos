@@ -676,8 +676,10 @@ namespace GeZi.DownloadEngine
                     //   失败类型才立刻收手（见 IsRetryableFailure）。
                     //   续传不会重下：每次重试都从 .geziresume 的断点接着来。
                     const int MaxAttempts = 3;
+                    int attemptsMade = 0;
                     for (int attempt = 1; ; attempt++)
                     {
+                        attemptsMade = attempt;
                         res = await FusionDownloader.DownloadAsync(
                             job, leased, perFile, linked.Token, job.Pause,
                             resolvedMode, FusionSequentialWindowBytes,
@@ -730,7 +732,11 @@ namespace GeZi.DownloadEngine
                     else if (linked.IsCancellationRequested)
                         Report(progress, job, JobState.Cancelled, res.Message);
                     else
-                        Report(progress, job, JobState.Failed, res.Message);
+                        // 2026-12-27 上游：失败文案带上自动重试轮数 + 进度已保留。
+                        Report(progress, job, JobState.Failed,
+                            res.Message + (attemptsMade > 1
+                                ? "（已自动重试 " + attemptsMade + " 次，进度已保留，可稍后再点开始继续）"
+                                : "（进度已保留，可稍后再点开始继续）"));
                 }
             }
             finally

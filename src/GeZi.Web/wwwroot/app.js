@@ -95,29 +95,45 @@ function fmtSpeed(n) { return n > 0 ? fmtSize(n) + '/s' : '—'; }
    队列逐条展示不互相覆盖；点击立即关闭看下一条；长文案停留更久 */
 const islandQueue = [];
 let islandShowing = false;
+let islandGen = 0; // 代次守卫：点击/到点/悬停竞态时旧定时器不得再推进队列（防跳条/卡住）
 function island(msg, type = 'info') {
   islandQueue.push({ msg: String(msg ?? ''), type });
   if (islandQueue.length > 6) islandQueue.splice(0, islandQueue.length - 6);
   if (!islandShowing) showNextIsland();
+}
+/* 上游 v2.5.0：停留时间按文案长度——≤10 字 2 秒，每多 10 字 +1 秒，最多 6 秒 */
+function islandHoldMs(msg) {
+  const len = String(msg ?? '').length;
+  return (len <= 10 ? 2 : Math.min(6, 2 + Math.floor((len - 10) / 10))) * 1000;
+}
+function dismissIsland(gen) {
+  if (gen !== islandGen || !islandShowing) return;
+  islandGen++;
+  clearTimeout(island._t);
+  $('island').classList.remove('show');
+  const nextGen = islandGen;
+  setTimeout(() => { if (nextGen === islandGen) showNextIsland(); }, 180);
 }
 function showNextIsland() {
   const el = $('island');
   const item = islandQueue.shift();
   if (!item) { islandShowing = false; el.classList.remove('show'); return; }
   islandShowing = true;
+  const gen = ++islandGen;
   el.textContent = item.msg;
+  el.title = item.msg;
   el.className = 'island show ' + item.type;
   clearTimeout(island._t);
-  const hold = Math.min(8000, Math.max(3200, item.msg.length * 110));
-  island._t = setTimeout(() => {
-    el.classList.remove('show');
-    setTimeout(showNextIsland, 180);
-  }, hold);
+  island._t = setTimeout(() => dismissIsland(gen), islandHoldMs(item.msg));
 }
-$('island').addEventListener('click', () => {
+$('island').addEventListener('click', () => dismissIsland(islandGen));
+/* 悬停暂停自动撤下（上游同款），移开后按当前文案重新计时 */
+$('island').addEventListener('mouseenter', () => clearTimeout(island._t));
+$('island').addEventListener('mouseleave', () => {
+  if (!islandShowing) return;
+  const gen = islandGen;
   clearTimeout(island._t);
-  $('island').classList.remove('show');
-  setTimeout(showNextIsland, 120);
+  island._t = setTimeout(() => dismissIsland(gen), islandHoldMs($('island').textContent));
 });
 const toast = island; // 兼容命名
 
@@ -348,7 +364,7 @@ if (DEMO) {
   api = async (path, opts = {}) => {
     await new Promise(r => setTimeout(r, 200));
     if (path === 'status') return {
-      version: '0.0.11', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
+      version: '0.0.12', opensslAvailable: true, opensslVersion: 'OpenSSL 3.5.5',
       viaGateway: true, webPasswordConfigured: false, standaloneNoPasswordWarning: false,
       recommendedGlobalConcurrency: 512, runningTasks: 1, accounts: 2, downloadRoot: '/downloads',
       pans: [
@@ -359,9 +375,9 @@ if (DEMO) {
       ],
     };
     if (path === 'update/check') return {
-      ok: true, currentVersion: '0.0.11', latestVersion: '0.0.11', hasUpdate: false,
+      ok: true, currentVersion: '0.0.12', latestVersion: '0.0.12', hasUpdate: false,
       releaseUrl: 'https://github.com/rrall1985/GeZi-downloader-fnos/releases',
-      message: '已是最新版本 v0.0.11（演示模式）',
+      message: '已是最新版本 v0.0.12（演示模式）',
     };
     if (path === 'accounts') return mockAccounts;
     if (path === 'tasks') return mockTasks;
@@ -777,6 +793,11 @@ $('saveAccountBtn').onclick = async () => {
 
 /* ── 解析 ── */
 async function parseShare() {
+  // 上游 v2.5.0 百度链接明确提示（本版支持夸克 / UC / 阿里云盘 / 迅雷云盘）
+  if (/pan\.baidu\.com/i.test($('shareText').value)) {
+    island('暂不支持百度网盘，目前支持夸克 / UC / 阿里云盘 / 迅雷云盘', 'error');
+    return;
+  }
   if (!accounts.length) { island('请先在「登录」页添加账号', 'error'); return; }
   const btn = $('parseBtn');
   btn.disabled = true;
@@ -1057,10 +1078,16 @@ function renderTasks(all) {
   const box = $('taskList');
   updateBatchBar();
   if (!tasks.length) {
+    const filterEmpty = {
+      active: ['暂无进行中的任务', '下载中 / 排队 / 已暂停的任务会出现在这里'],
+      failed: ['暂无失败或跳过的任务', '失败的任务会出现在这里，可一键重试'],
+      completed: ['暂无已完成的任务', '下载完成的任务会出现在这里'],
+    }[taskFilter] || ['没有符合筛选的任务', '切换上方筛选可查看其他任务'];
     box.innerHTML = all.length
-      ? '<div class="empty"><div class="empty-title">没有符合筛选的任务</div>'
-        + (taskSearchQuery
-          ? `<div class="empty-sub">搜索「${esc(taskSearchQuery)}」无结果，可清除搜索或切换筛选</div>` : '')
+      ? `<div class="empty"><div class="empty-title">${taskSearchQuery ? '没有符合筛选的任务' : filterEmpty[0]}</div>`
+        + `<div class="empty-sub">${taskSearchQuery
+          ? `搜索「${esc(taskSearchQuery)}」无结果，可清除搜索或切换筛选`
+          : filterEmpty[1]}</div>`
         + '</div>'
       : '<div class="empty"><div class="empty-title">暂无下载任务</div>'
         + '<div class="empty-sub">在「下载」页解析链接并选择文件后，任务会出现在这里</div></div>';
@@ -1247,7 +1274,7 @@ $('checkUpdateBtn').onclick = async () => {
       + (r.hasUpdate && r.releaseUrl
         ? ` <a href="${esc(r.releaseUrl)}" target="_blank" rel="noopener">前往下载 v${esc(r.latestVersion)}</a>`
         : '');
-    if (r.hasUpdate) island('发现新版本 v' + r.latestVersion, 'success');
+    if (r.hasUpdate) island('发现新版本 v' + r.latestVersion + '，请在飞牛应用中心更新', 'success');
   } catch (e) {
     result.textContent = '检查更新失败：' + e.message;
   } finally {
@@ -1520,7 +1547,7 @@ function renderDriveBreadcrumb() {
   $('driveBreadcrumb').innerHTML = drivePath.map((p, i) => {
     const last = i === drivePath.length - 1;
     return (i ? '<span class="crumb-sep">/</span>' : '')
-      + `<button class="crumb${last ? ' current' : ''}" data-crumb="${i}" ${last ? 'disabled' : ''}>${esc(p.name)}</button>`;
+      + `<button class="crumb${last ? ' current' : ''}" data-crumb="${i}" title="${esc(p.name)}" ${last ? 'disabled' : ''}>${esc(p.name)}</button>`;
   }).join('') + (driveKeyword
     ? `<span class="crumb-search">搜索「${esc(driveKeyword)}」的结果</span>` : '');
   $('driveBreadcrumb').querySelectorAll('[data-crumb]').forEach(b => b.onclick = () => {
@@ -1581,6 +1608,8 @@ function renderDriveList() {
       </div>`).join('');
     box.querySelectorAll('[data-enter]').forEach(b => b.onclick = () => {
       const e = driveEntries[Number(b.dataset.enter)];
+      // 防连点重复入栈（面包屑同层重叠的 Web 等价修复）
+      if (drivePath[drivePath.length - 1]?.fid === e.fid) return;
       drivePath.push({ fid: e.fid, name: e.name });
       clearDriveSearch(false);
       loadDrive();
@@ -1590,9 +1619,11 @@ function renderDriveList() {
   }
   updateDriveMeta();
 }
+let driveLoadSeq = 0;
 async function loadDrive() {
   if (!accounts.length) { renderDriveEmpty(); return; }
   if (!driveAccountId) driveAccountId = accounts[0].id;
+  const seq = ++driveLoadSeq; // 快速进退目录时只认最后一次请求，旧响应不得覆盖当前层
   driveLoading = true;
   renderDriveBreadcrumb();
   $('driveFileList').innerHTML =
@@ -1604,6 +1635,7 @@ async function loadDrive() {
     const body = { accountId: driveAccountId, parentId: parent.fid };
     if (driveKeyword) body.keyword = driveKeyword;
     const res = await post('drive/list', body);
+    if (seq !== driveLoadSeq) return;
     driveEntries = res.entries || [];
     driveLoaded = true;
     updateDriveMeta._truncated = !!res.truncated;
@@ -1614,6 +1646,7 @@ async function loadDrive() {
     if (res.truncated)
       island(`目录共 ${res.total ?? driveEntries.length} 项，已截断显示`, 'error');
   } catch (e) {
+    if (seq !== driveLoadSeq) return;
     driveEntries = [];
     $('driveFileList').innerHTML = `
       <div class="file-empty">
@@ -1625,8 +1658,10 @@ async function loadDrive() {
     const btn = $('driveRetryBtn');
     if (btn) btn.onclick = loadDrive;
   } finally {
-    driveLoading = false;
-    $('driveRefreshBtn').disabled = false;
+    if (seq === driveLoadSeq) {
+      driveLoading = false;
+      $('driveRefreshBtn').disabled = false;
+    }
   }
 }
 function clearDriveSearch(reload = true) {
@@ -1708,6 +1743,22 @@ $('driveLinksBtn').onclick = async () => {
 };
 
 /* ══════ 获取直链 ══════ */
+/* 文件类型图标（上游 v2.5.0 直链卡片：图标 + 文件名 + 大小） */
+const FILE_TYPE_ICONS = [
+  [/\.(mp4|mkv|avi|mov|webm|flv|wmv|m4v|ts|rmvb)$/i, '视频', '<path d="M4 5a2 2 0 012-2h12a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2z"/><path d="M10 9l5 3-5 3z"/>'],
+  [/\.(mp3|flac|wav|aac|ogg|m4a|ape)$/i, '音频', '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'],
+  [/\.(jpg|jpeg|png|gif|webp|bmp|svg|heic|tiff?)$/i, '图片', '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>'],
+  [/\.(zip|rar|7z|tar|gz|bz2|xz|iso)$/i, '压缩包', '<path d="M21 8v13H3V8M1 3h22v5H1zM10 12h4"/>'],
+  [/\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|md|epub|mobi)$/i, '文档', '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/>'],
+  [/\.(exe|msi|dmg|apk|ipa|deb|rpm|appimage)$/i, '安装包', '<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/>'],
+];
+function fileTypeIcon(name) {
+  const hit = FILE_TYPE_ICONS.find(([re]) => re.test(name || ''));
+  const label = hit ? hit[1] : '文件';
+  const paths = hit ? hit[2]
+    : '<path d="M6 22a2 2 0 01-2-2V4a2 2 0 012-2h8a2.4 2.4 0 011.7.7l3.6 3.6A2.4 2.4 0 0120 8v12a2 2 0 01-2 2zM14 2v5a1 1 0 001 1h5"/>';
+  return `<span class="link-file-icon" title="${label}"><svg viewBox="0 0 24 24" class="file-icon">${paths}</svg></span>`;
+}
 function showLinks(res, title) {
   currentLinks = { items: res.items || [], expiresHint: res.expiresHint || '' };
   const ok = currentLinks.items.filter(i => i.url);
@@ -1718,6 +1769,7 @@ function showLinks(res, title) {
   $('linksList').innerHTML = currentLinks.items.length
     ? currentLinks.items.map((it, i) => `
       <div class="link-item${it.url ? '' : ' failed'}">
+        ${fileTypeIcon(it.name)}
         <div class="link-main">
           <div class="link-name" title="${esc(it.relativePath || it.name)}">${esc(it.name)}
             <span class="fsize">${fmtSize(it.size)}</span></div>
@@ -1760,6 +1812,21 @@ async function exportLinks(format) {
   const ext = { txt: 'txt', urls: 'txt', curl: 'sh', aria2: 'txt' }[format] || 'txt';
   try {
     let blob, filename = `gezi-links.${ext}`;
+    // 上游 v2.5.0：导出弹保存对话框选位置/文件名（File System Access API，
+    // 需在用户手势内先打开）；不支持的浏览器回退普通下载。取消保存静默返回。
+    let saveHandle = null;
+    if (window.showSaveFilePicker) {
+      try {
+        saveHandle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: '直链导出文件',
+            accept: { 'text/plain': ['.' + ext] } }],
+        });
+      } catch (e) {
+        if (e?.name === 'AbortError') return;
+        saveHandle = null; // 选择器不可用时回退普通下载
+      }
+    }
     if (DEMO) {
       blob = new Blob([demoExportText(format, items)], { type: 'text/plain;charset=utf-8' });
     } else {
@@ -1777,6 +1844,13 @@ async function exportLinks(format) {
       const m = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
       if (m) filename = decodeURIComponent(m[1]);
       blob = await res.blob();
+    }
+    if (saveHandle) {
+      const writable = await saveHandle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      island('已导出 ' + (saveHandle.name || filename), 'success');
+      return;
     }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -2473,7 +2547,7 @@ $('backupExportBtn').onclick = async () => {
   try {
     if (DEMO) {
       const blob = new Blob([JSON.stringify(
-        { demo: true, app: 'gezi-downloader', version: '0.0.11' }, null, 2)],
+        { demo: true, app: 'gezi-downloader', version: '0.0.12' }, null, 2)],
         { type: 'application/octet-stream' });
       downloadBlob(blob, 'gezi-backup-demo.bak');
       $('backupHint').textContent = '演示模式：已生成模拟备份文件';

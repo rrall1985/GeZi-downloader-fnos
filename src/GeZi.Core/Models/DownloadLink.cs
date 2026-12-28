@@ -42,5 +42,14 @@ namespace GeZi.Core.Models
         /// </para>
         /// </summary>
         public string StoredId { get; set; }
+
+        /// <summary>转存后**文件本身**的 id（换链复用副本时用；目录型副本可空，回落 StoredId）。</summary>
+        public string StoredFileId { get; set; }
+
+        /// <summary>
+        /// 复用中转文件夹里已有副本时，该副本的 fid（上游 2026-12-20 转存去重）。
+        /// 不登记清理（可能正被别的任务使用），只用于写回 SavedFid 供换链复用。
+        /// </summary>
+        public string ReusedStoredId { get; set; }
     }
 }

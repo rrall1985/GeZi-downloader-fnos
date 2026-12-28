@@ -109,7 +109,11 @@ namespace GeZi.Providers.Xunlei
         /// <summary>自己网盘的文件接口：<c>POST /drive/v1/files</c>（建目录）。</summary>
         public const string FilesPath = "/drive/v1/files";
 
-        /// <summary>批量删除：<c>POST /drive/v1/files:batchDelete</c>（转存后清理用）。</summary>
+        /// <summary>
+        /// 批量删除：<c>POST /drive/v1/files:batchDelete</c>（转存后清理用）。
+        /// ⚠️ 上游 2026-12-26 实测：它只对已在回收站的文件生效、单独调不释放空间，
+        /// 清理必须先 PATCH /files/{id}/trash 再调它（见 XunleiClient.BatchDeleteAsync）。
+        /// </summary>
         public const string BatchDeletePath = "/drive/v1/files:batchDelete";
 
         /// <summary>

@@ -28,13 +28,20 @@ internal class ChunkDownloader
     private readonly IChunkTransport _transport;
     private readonly IContentValidator _validator;
     private readonly string _validatorValue;
+    /// <summary>
+    /// 限速降并发时，超额 worker 的「该退出了」判据（上游 2026-12-21）。
+    /// 返回 true 就关流抛 <see cref="SlowReconnectException"/>，片回队，等并发升回再领。
+    /// </summary>
+    private readonly Func<bool> _shouldPause;
     /// <summary>本分片当前所属直链序号（0 = 主链），用于分链速度统计。</summary>
     private int _linkIndex;
 
     public ChunkDownloader(Chunk chunk, DownloadConfiguration config, IChunkStorage storage,
         ILogger logger = null, IChunkTransport transport = null,
-        IContentValidator validator = null, string validatorValue = null)
+        IContentValidator validator = null, string validatorValue = null,
+        Func<bool> shouldPause = null)
     {
+        _shouldPause = shouldPause;
         Chunk = chunk;
         _configuration = config;
         _storage = storage;
@@ -94,6 +101,13 @@ internal class ChunkDownloader
             _logger?.LogInfo(
                 $"分片 {Chunk.Id} 直链已更新（{refreshed.StatusCode}），原地继续，进度 "
                 + Chunk.Position + "/" + Chunk.Length);
+            // 2026-12-23 上游：502/503/504 是限流不是签名过期，换链后必须退避，不能零退避原地撞。
+            if (refreshed.StatusCode == 502 || refreshed.StatusCode == 503 || refreshed.StatusCode == 504)
+            {
+                int delay = _configuration.TransientRefreshDelayMs;
+                if (delay > 0)
+                    await Task.Delay(delay, cancelToken).ConfigureAwait(false);
+            }
             return await Download(downloadRequest, pause, cancelToken).ConfigureAwait(false);
         }
         catch (SlowReconnectException slow)
@@ -262,6 +276,10 @@ internal class ChunkDownloader
     private async Task DownloadChunk(Request downloadRequest, PauseToken pauseToken, CancellationToken cancelToken)
     {
         cancelToken.ThrowIfCancellationRequested();
+        // 2026-12-26 上游：暂停时建连前先等——原来只有 ReadStream 里等，暂停后 worker 还会
+        // OpenAsync 建连。DownloadService 入口也等，这里兜住换连接递归重入这条路。
+        while (pauseToken.IsPaused)
+            await Task.Delay(100, cancelToken).ConfigureAwait(false);
         _logger?.LogDebug($"开始下载分片 {Chunk.Id}");
         if (Chunk.IsDownloadCompleted() == false)
         {
@@ -296,13 +314,31 @@ internal class ChunkDownloader
                 //     计满 30 轮后由上面的熔断让这一片歇会儿，把连接让给别的分片。
                 if (response.StatusCode == 502 || response.StatusCode == 503 || response.StatusCode == 504)
                 {
-                    string fresh = await _configuration.TryRefreshLinkAsync(cancelToken)
-                        .ConfigureAwait(false);
-                    if (!string.IsNullOrEmpty(fresh) && downloadRequest.Redirect(fresh))
+                    // 2026-12-23 上游：换链前先记无进展并检查熔断；每片换链有上限，超过走普通失败退避。
+                    int rounds = Chunk.MarkNoProgress();
+                    int stallRounds = _configuration.StalledChunkRounds;
+                    if (stallRounds > 0 && rounds >= stallRounds)
                     {
-                        Chunk.MarkNoProgress();
-                        throw new LinkRefreshedException(
-                            $"分片 {Chunk.Id} 收到 {response.StatusCode}，已换新直链重试", response.StatusCode);
+                        int cooldown = _configuration.StalledChunkCooldownSeconds;
+                        Chunk.MarkCooldown(cooldown);
+                        Chunk.TouchProgress();
+                        _logger?.LogWarning(
+                            $"分片 {Chunk.Id} 连续 {rounds} 轮没有任何进展"
+                            + $"（已下 {Chunk.Position}/{Chunk.Length}），"
+                            + $"让出连接 {cooldown} 秒，其它分片继续；"
+                            + "到点自动重试，续传点已保留，不会重下。");
+                        return;
+                    }
+                    if (Chunk.TransientRefreshCount < _configuration.MaxTransientLinkRefreshes)
+                    {
+                        Chunk.TransientRefreshCount++;
+                        string fresh = await _configuration.TryRefreshLinkAsync(cancelToken)
+                            .ConfigureAwait(false);
+                        if (!string.IsNullOrEmpty(fresh) && downloadRequest.Redirect(fresh))
+                        {
+                            throw new LinkRefreshedException(
+                                $"分片 {Chunk.Id} 收到 {response.StatusCode}，已换新直链重试", response.StatusCode);
+                        }
                     }
                 }
 
@@ -492,6 +528,10 @@ internal class ChunkDownloader
         long speedWindowStartTicks = DateTime.UtcNow.Ticks;
         long speedWindowBytes = 0;
 
+        // 2026-12-20 上游：读缓冲提到循环外并走池。原来每读一次就 new 一块 64KB，
+        // 高并发时每秒几万次大对象分配，GC 是「开高线程就卡」的头号原因。
+        byte[] readBuffer = GeZi.Core.Support.ByteArrayPool.Rent(_configuration.BufferBlockSize);
+
         try
         {
             // close stream on cancellation because, it's not work on .Net Framework
@@ -500,6 +540,30 @@ internal class ChunkDownloader
             {
                 cancelToken.ThrowIfCancellationRequested();
                 await pauseToken.WaitWhilePausedAsync().ConfigureAwait(false);
+
+                // 2026-12-21 上游：限速降并发 —— 超额 worker 主动退出（片回队，等并发升回再领）。
+                // 只靠「领活前检查 cap」不够：一片在限速下要跑很久，超额连接迟迟退不掉。
+                if (_shouldPause != null && _shouldPause())
+                {
+                    stream.Close();
+                    throw new SlowReconnectException("throttle pause", 0);
+                }
+
+                // 2026-12-27 上游卡 99% 修复：0 B/s 强制换连接（绕开限速期抑制与全局限速闸门，
+                // 仍受每片换连接次数上限约束）。全员 0 B/s 时抢占监控置位。
+                if (Chunk.TakeZeroSpeedReconnect())
+                {
+                    if (Chunk.SpeedReconnectCount < _configuration.MaxSpeedReconnects)
+                    {
+                        Chunk.SpeedReconnectCount++;
+                        _logger?.LogWarning(
+                            $"分片 {Chunk.Id} 0 B/s 强制换连接（第 {Chunk.SpeedReconnectCount}/"
+                            + $"{_configuration.MaxSpeedReconnects} 次），已下 {Chunk.Position}/{Chunk.Length}");
+                        stream.Close();
+                        throw new SlowReconnectException(
+                            $"chunk {Chunk.Id} zero-speed reconnect", 0);
+                    }
+                }
 
                 // 🚨🚨 2026-11-05 新增：检查「外部请求换连接」。
                 //
@@ -544,7 +608,7 @@ internal class ChunkDownloader
                     // 额度用尽：忽略这次请求，让这条连接继续慢慢啃。
                     // 剩余区间会由 PreemptRound 的**切片**分支摊给别的 worker。
                 }
-                byte[] buffer = new byte[_configuration.BufferBlockSize];
+                byte[] buffer = readBuffer;
                 using var innerCts = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
                 innerToken = innerCts.Token;
                 innerCts.CancelAfter(Chunk.Timeout);
@@ -644,6 +708,18 @@ internal class ChunkDownloader
                                 _configuration.EndgameNow
                                     ? GeZi.Core.Support.SlowWatchdog.EndgameReconnectCostMs
                                     : GeZi.Core.Support.SlowWatchdog.ReconnectCostMs);
+                            // R-4（上游 2026-12-10）：0 B/s 不再「一个窗口就换」。
+                            // 限速期唯一在飞分片被判 0 B/s → 换 → 还是 0 → 再换，在飞越换越少。
+                            // 要求连续 2 个窗口都没字节才换，慢启动首包延迟不再被误换。
+                            if (bps <= 0)
+                            {
+                                Chunk.ZeroSpeedWindows++;
+                                if (Chunk.ZeroSpeedWindows < 2) worthReconnect = false;
+                            }
+                            else
+                            {
+                                Chunk.ZeroSpeedWindows = 0;
+                            }
                             // 🚨 2026-11-21：整体限速时**不因慢而重连**。
                             //   服务端按 IP 限速时，换一条连接只是再握一次手，换完还是慢；
                             //   每换一次都丢掉 200~600ms 的握手时间，反而让总速更低。
@@ -703,6 +779,10 @@ internal class ChunkDownloader
             }
 
             throw; // throw origin stack trace of exception 
+        }
+        finally
+        {
+            GeZi.Core.Support.ByteArrayPool.Return(readBuffer);
         }
 
         // 🚨🚨 2026-11-14 修「结尾卡 99%」兜底：

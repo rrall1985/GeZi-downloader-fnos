@@ -115,7 +115,8 @@ namespace GeZi.Core.Support
         {
             if (string.IsNullOrEmpty(message)) return false;
             if (LooksLikeAccountIssue(message)) return false;
-            if (LooksPasscodeError(message)) return true;
+            // 提取码错/缺只说明这次没给对密码，不代表分享被删；交 FromApiException 判 Unknown。
+            if (LooksPasscodeError(message)) return false;
 
             string[] markers =
             {
@@ -142,7 +143,7 @@ namespace GeZi.Core.Support
         {
             if (string.IsNullOrEmpty(message)) return false;
 
-            string[] mentions = { "提取码", "passcode", "pass_code", "密码", "password" };
+            string[] mentions = { "提取码", "访问码", "访问密码", "口令", "passcode", "pass_code", "accesscode", "access_code", "密码", "password" };
             bool mentioned = false;
             foreach (string m in mentions)
             {
@@ -180,6 +181,15 @@ namespace GeZi.Core.Support
         {
             string who = string.IsNullOrEmpty(panName) ? "服务端" : panName;
 
+            if (LooksPasscodeError(ex?.Message))
+            {
+                return new ShareProbeResult
+                {
+                    Status = ShareProbeStatus.Unknown,
+                    Reason = who + "需要提取码或提取码不正确，暂时判断不了",
+                };
+            }
+
             if (IsTransientException(ex))
             {
                 if (LooksLikeAccountIssue(ex?.Message))
@@ -206,7 +216,7 @@ namespace GeZi.Core.Support
                 return new ShareProbeResult
                 {
                     Status = ShareProbeStatus.Invalid,
-                    Reason = "链接已失效，或提取码不对",
+                    Reason = "链接已失效",
                 };
             }
 

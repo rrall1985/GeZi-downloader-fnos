@@ -41,6 +41,11 @@ public class Request
         if (string.IsNullOrEmpty(address)) return false;
         Uri uri;
         if (!Uri.TryCreate(address, UriKind.Absolute, out uri)) return false;
+        // 同一条链返回 false，避免「换链」原地打转（上游 2026-12-23）。
+        if (Address != null
+            && Uri.Compare(Address, uri, UriComponents.AbsoluteUri, UriFormat.SafeUnescaped,
+                StringComparison.Ordinal) == 0)
+            return false;
         Address = uri;
         return true;
     }

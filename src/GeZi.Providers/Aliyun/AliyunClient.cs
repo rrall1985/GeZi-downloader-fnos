@@ -432,6 +432,29 @@ namespace GeZi.Providers.Aliyun
         /// 优先新版：官方页面已经只走新版，旧端点随时可能下线。
         /// </para>
         /// </summary>
+        /// <summary>
+        /// 用 refresh_token 静默换一次 access_token（纯 HTTP，不开网页、不新增阿里后台的网页设备记录，上游 2026-12-20）。
+        /// 成功返回 true；没有 refresh_token 或换取失败返回 false（交给调用方决定是否重新登录）。
+        /// </summary>
+        public async Task<bool> TrySilentRefreshAsync(CancellationToken cancel = default)
+        {
+            if (string.IsNullOrEmpty(_refreshToken))
+                return false;
+            try
+            {
+                await EnsureAccessTokenAsync(cancel).ConfigureAwait(false);
+                return !string.IsNullOrEmpty(_accessToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public async Task EnsureAccessTokenAsync(CancellationToken cancel = default)
         {
             if (!string.IsNullOrEmpty(_accessToken) && DateTime.UtcNow < _accessTokenExpiresAt)

@@ -614,6 +614,26 @@ namespace GeZi.Providers.Quark
         {
             LoginState = PanLoginState.Unknown("正在校验登录态");
 
+            // 2026-12-26 上游（issue #65）：UC 与 UcDriveClient.ValidateCookieAsync 用同一判据——
+            // __pus + __puus 都在即已登录，网络只补昵称、不否决凭证。
+            // 旧版这里走 account/info + ListDir 网络校验，UC 网页域接口/风控一失败就判未登录，
+            // 于是登录窗说「登录成功」、主界面却显示「凭证已保存，未登录」，反复要求重新登录。
+            if (_kind == PanKind.Uc)
+            {
+                if (!UcDriveClient.LooksLikeCompleteUcCookie(CookieStr))
+                {
+                    LoginState = PanLoginState.Expired("Cookie 不完整：需要同时包含非空的 "
+                        + UcConstants.CookiePus + " 与 " + UcConstants.CookiePuus + "。");
+                    return (false, "UC Cookie 不完整");
+                }
+                string ucNick = null;
+                try { ucNick = await TryAccountInfoAsync().ConfigureAwait(false); }
+                catch { /* 昵称拿不到不影响登录判定 */ }
+                if (string.IsNullOrEmpty(ucNick)) ucNick = "UC网盘用户";
+                LoginState = PanLoginState.Ok(ucNick);
+                return (true, ucNick);
+            }
+
             // 第一轮：直接用当前 Cookie 问账号信息
             var first = await TryAccountInfoAsync().ConfigureAwait(false);
             if (first != null)

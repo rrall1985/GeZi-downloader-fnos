@@ -42,6 +42,8 @@ public sealed class DownloadJob
     /// </summary>
     public string VerifyState { get; set; } = "";
     public string VerifyMessage { get; set; } = "";
+    /// <summary>引擎提示（限速/恢复/长度不符等，上游 v2.5.0 Notice 接线）。</summary>
+    public string NoticeText { get; set; } = "";
 
     public string Status { get; set; } = "queued";
     public string Phase { get; set; } = "";
@@ -120,6 +122,7 @@ public sealed class DownloadJob
             status = Status,
             phase = Phase,
             error = Error,
+            notice = NoticeText,
             createdAt = CreatedAt,
             finishedAt = FinishedAt,
             relativePath = RelativePath,
@@ -873,6 +876,7 @@ public sealed partial class DownloadManager
         if (!string.IsNullOrEmpty(expectMd5)) cfg.ExpectedMd5 = expectMd5;
         job.VerifyState = "";
         job.VerifyMessage = "";
+        cfg.Notice = msg => { job.NoticeText = msg ?? ""; WebLog.Instance.Info("download", $"任务提示 id={job.Id} {msg}"); };
         job.SpeedWin.Reset();
 
         var dl = DownloadBuilder.New()

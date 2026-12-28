@@ -154,6 +154,11 @@ namespace GeZi.Core.Support
             if (message.IndexOf("缺少运行库文件", StringComparison.Ordinal) >= 0) return false;
             if (message.IndexOf("内容校验失败", StringComparison.Ordinal) >= 0) return false;
             if (message.IndexOf("不一致", StringComparison.Ordinal) >= 0) return false;
+            // 2026-12-26 上游 v2.5.0：长度不符/预览流/截断类不自动重试（文件已下完并保留，重试浪费时间）。
+            if (message.IndexOf("长度不符", StringComparison.Ordinal) >= 0) return false;
+            if (message.IndexOf("小于网盘列表大小", StringComparison.Ordinal) >= 0) return false;
+            if (message.IndexOf("预览流", StringComparison.Ordinal) >= 0) return false;
+            if (message.IndexOf("截断内容", StringComparison.Ordinal) >= 0) return false;
             if (message.IndexOf("磁盘空间", StringComparison.Ordinal) >= 0) return false;
             if (message.IndexOf("空间不足", StringComparison.Ordinal) >= 0) return false;
             if (message.IndexOf("拒绝访问", StringComparison.Ordinal) >= 0) return false;
@@ -166,7 +171,7 @@ namespace GeZi.Core.Support
             if (message.IndexOf("不支持", StringComparison.Ordinal) >= 0) return false;
             if (message.IndexOf("已取消", StringComparison.Ordinal) >= 0) return false;
 
-            // 其余（连接断开 / 超时 / 域名解析 / 直链失效 / 长度不符 …）一律值得再试。
+            // 其余（连接断开 / 超时 / 域名解析 / 直链失效 …）一律值得再试。
             return true;
         }
     }

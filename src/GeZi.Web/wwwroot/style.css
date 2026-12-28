@@ -412,8 +412,8 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
   font-weight: 600; font-size: 13px;
   box-shadow: 0 6px 24px var(--shadow-strong);
   transition: transform .35s cubic-bezier(.3, 1.2, .4, 1), opacity .3s;
-  opacity: 0; z-index: 200; max-width: 80vw;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  opacity: 0; z-index: 200; max-width: min(80vw, 560px);
+  text-align: center; line-height: 1.5; cursor: pointer;
 }
 .island.show { transform: translate(-50%, 0); opacity: 1; }
 .island.success { background: var(--success); color: #fff; }
@@ -521,9 +521,11 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 .drive-search { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .drive-search .input { width: 220px; height: 36px; }
 .breadcrumb {
-  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
-  margin-bottom: 12px; font-size: 13px;
+  display: flex; align-items: center; gap: 4px; flex-wrap: nowrap;
+  overflow-x: auto; scrollbar-width: thin;
+  margin-bottom: 12px; padding-bottom: 2px; font-size: 13px;
 }
+.breadcrumb > * { flex: none; }
 .crumb {
   font: inherit; font-size: 13px;
   border: none; background: none; color: var(--primary);
@@ -585,12 +587,19 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
   background: var(--warning-light);
   border-radius: 8px; padding: 8px 12px; margin-bottom: 12px;
 }
-.links-list { overflow-y: auto; min-height: 0; }
+.links-list { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+/* 卡片列表（上游 v2.5.0）：无选中态——点击不选中，导出始终导出全部成功直链 */
 .link-item {
   display: flex; align-items: center; gap: 12px;
-  padding: 10px 4px; border-bottom: 1px solid var(--border);
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface);
 }
-.link-item:last-child { border-bottom: none; }
+.link-item.failed { background: var(--danger-light); border-color: transparent; }
+.link-file-icon {
+  flex: none; width: 36px; height: 36px; border-radius: 9px;
+  background: var(--surface-alt); display: flex; align-items: center; justify-content: center;
+}
+.link-file-icon .file-icon { width: 19px; height: 19px; }
 .link-main { flex: 1; min-width: 0; }
 .link-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-name .fsize { margin-left: 8px; font-weight: 400; }

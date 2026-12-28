@@ -104,6 +104,29 @@ namespace GeZi.DownloadEngine.Transport
         private const int FailuresBeforeRetire = 3;
 
         /// <summary>
+        /// 限速期暂停连接退役（上游 2026-12-21）。
+        /// 夸克限速后每条连接都低于期望 → 退役重建 → 新连接同样慢 → 再退役，
+        /// 连接池越退越少、速度越下越低。服务端按 IP 限速时退役是纯自伤。
+        /// 由 DownloadService 在「整体限速」判定成立时置位（多任务按计数隔离）。
+        /// </summary>
+        private static int _suppressRetireCount;
+
+        /// <summary>当前是否有限速中的任务要求暂停退役。</summary>
+        public static bool SuppressRetire
+        {
+            get { return Volatile.Read(ref _suppressRetireCount) > 0; }
+        }
+
+        /// <summary>进入/退出限速模式时调用（多任务各加各减，互不覆盖）。</summary>
+        public static void AddSuppressRetire(bool on)
+        {
+            if (on)
+                Interlocked.Increment(ref _suppressRetireCount);
+            else if (Volatile.Read(ref _suppressRetireCount) > 0)
+                Interlocked.Decrement(ref _suppressRetireCount);
+        }
+
+        /// <summary>
         /// 当前每条连接允许的在途流数（自适应）。
         /// <para>
         /// 实测（2026-11-21）：满速 96 流 × 8 连接能把夸克 CDN 冲到 40.55 MB/s，
@@ -506,6 +529,12 @@ namespace GeZi.DownloadEngine.Transport
 
                         long expect = (long)inflight * 8L * 1024;
                         if (expect < 64L * 1024) expect = 64L * 1024;
+
+                        if (SuppressRetire)
+                        {
+                            c.LowSec = 0;
+                            continue;
+                        }
 
                         if (got < expect)
                         {

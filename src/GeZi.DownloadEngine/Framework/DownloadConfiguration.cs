@@ -482,6 +482,24 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// 所以收尾期**跳过整体限速判定**，永远允许抢占。
     /// </para>
     /// </summary>
+    /// <summary>当前任务所属网盘（PanKind 整数值），限速判定按网盘分家（上游 2026-12-21）。</summary>
+    public int PanKind { get; set; }
+
+    /// <summary>用户设置的并发（限速降并发后用它恢复）。</summary>
+    public int UserParallelCount { get; set; }
+
+    /// <summary>UI 提示回调（限速/恢复时让用户明确感知，不让他以为是 bug）。</summary>
+    public Action<string> Notice { get; set; }
+
+    private volatile bool _suppressRetire;
+
+    /// <summary>限速期暂停「连接退役」（服务端限速时退役只会让池子越退越少）。</summary>
+    public bool SuppressRetire
+    {
+        get { return _suppressRetire; }
+        set { _suppressRetire = value; }
+    }
+
     public int PreemptEndgameInflight
     {
         get { return _preemptEndgameInflight; }
@@ -702,12 +720,20 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// </summary>
     public Func<CancellationToken, Task<string>> LinkRefresher { get; set; }
 
+    /// <summary>单分片因 502/503/504 换链的最大次数（超过改走普通失败退避，上游 2026-12-23）。</summary>
+    public int MaxTransientLinkRefreshes { get; set; } = 3;
+
+    /// <summary>502/503/504 换链后的退避毫秒数（默认 500）。</summary>
+    public int TransientRefreshDelayMs { get; set; } = 500;
+
     private readonly object _linkRefreshGate = new object();
     private string _cachedFreshLink;
     private DateTime _cachedFreshAt = DateTime.MinValue;
+    private Task<string> _linkRefreshInFlight;
 
     /// <summary>
-    /// 取一条新直链；3 秒内复用同一条（512 路同时撞 403 时只取一次），取不到返回 null。
+    /// 取一条新直链；3 秒内复用同一条，并发调用共享同一个 in-flight 任务
+    /// （512 路同时撞 403 只取一次，上游 2026-12-23 单飞），取不到返回 null。
     /// 异常一律吞掉 —— 换链失败不能让分片崩。
     /// </summary>
     public async Task<string> TryRefreshLinkAsync(CancellationToken cancel)
@@ -715,13 +741,36 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
         Func<CancellationToken, Task<string>> refresher = LinkRefresher;
         if (refresher == null) return null;
 
+        Task<string> task;
         lock (_linkRefreshGate)
         {
             if (!string.IsNullOrEmpty(_cachedFreshLink)
                 && (DateTime.UtcNow - _cachedFreshAt).TotalSeconds < 3.0)
                 return _cachedFreshLink;
+            if (_linkRefreshInFlight != null && !_linkRefreshInFlight.IsCompleted)
+            {
+                task = _linkRefreshInFlight;
+            }
+            else
+            {
+                task = RefreshLinkCoreAsync(refresher, cancel);
+                _linkRefreshInFlight = task;
+            }
         }
 
+        try
+        {
+            return await task.ConfigureAwait(false);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<string> RefreshLinkCoreAsync(Func<CancellationToken, Task<string>> refresher,
+        CancellationToken cancel)
+    {
         string fresh = null;
         try
         {
@@ -731,13 +780,16 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
         {
             fresh = null;
         }
-
-        if (!string.IsNullOrEmpty(fresh))
+        finally
         {
             lock (_linkRefreshGate)
             {
-                _cachedFreshLink = fresh;
-                _cachedFreshAt = DateTime.UtcNow;
+                if (!string.IsNullOrEmpty(fresh))
+                {
+                    _cachedFreshLink = fresh;
+                    _cachedFreshAt = DateTime.UtcNow;
+                }
+                _linkRefreshInFlight = null;
             }
         }
         return fresh;

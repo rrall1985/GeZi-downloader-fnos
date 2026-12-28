@@ -56,6 +56,15 @@ namespace GeZi.Core.Support
         /// <summary>
         /// 这个网盘掉速时该做什么。
         /// </summary>
+        /// <summary>
+        /// 这个网盘掉速时该做什么（带用户开关，上游 2026-12-13）。
+        /// 用户关掉「链接池换链加速」时降速自愈一并停，只保留直链失效换链。
+        /// </summary>
+        public static SlowHealAction ActionFor(int panKind, bool speedHealEnabled)
+        {
+            return speedHealEnabled ? ActionFor(panKind) : SlowHealAction.None;
+        }
+
         public static SlowHealAction ActionFor(int panKind)
         {
             // 四家统一换链（2026-11-22 第二轮）。None 保留给将来真要按网盘关掉时用，

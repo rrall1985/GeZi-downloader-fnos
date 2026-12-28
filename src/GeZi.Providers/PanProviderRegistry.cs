@@ -90,6 +90,13 @@ namespace GeZi.Providers
         /// </summary>
         public string DeviceId { get; set; } = "";
 
+        /// <summary>
+        /// 迅雷 App 体系（安卓协议）设备号（32 位 hex，上游 2026-12-27）。
+        /// App 路线 captcha_sign 必须用它；用网页设备号 wdi10.… 算签名会 400 device not match。
+        /// Web 宿主尚未单独持久化时可留空：客户端会从 32 位 hex 的 DeviceId 派生。
+        /// </summary>
+        public string XunleiAppDeviceId { get; set; } = "";
+
         public PanCredential Clone()
         {
             return new PanCredential
@@ -104,6 +111,7 @@ namespace GeZi.Providers
                 XunleiRefreshToken = XunleiRefreshToken ?? "",
                 CaptchaToken = CaptchaToken ?? "",
                 DeviceId = DeviceId ?? "",
+                XunleiAppDeviceId = XunleiAppDeviceId ?? "",
             };
         }
 
@@ -128,6 +136,7 @@ namespace GeZi.Providers
             MergeField(changed, "XunleiRefreshToken", other.XunleiRefreshToken, v => XunleiRefreshToken = v, () => XunleiRefreshToken);
             MergeField(changed, "CaptchaToken", other.CaptchaToken, v => CaptchaToken = v, () => CaptchaToken);
             MergeField(changed, "DeviceId", other.DeviceId, v => DeviceId = v, () => DeviceId);
+            MergeField(changed, "XunleiAppDeviceId", other.XunleiAppDeviceId, v => XunleiAppDeviceId = v, () => XunleiAppDeviceId);
             return changed;
         }
 
@@ -193,7 +202,7 @@ namespace GeZi.Providers
 
                 case PanKind.Xunlei:
                     return new XunleiClient(cred.PanToken, cred.CaptchaToken, null, cred.DeviceId, null,
-                                       cred.XunleiRefreshToken);
+                                       cred.XunleiRefreshToken, cred.XunleiAppDeviceId);
 
                 case PanKind.Quark:
                     // 夸克复用已验证的 QuarkClient，用适配器接入统一接口（不重写网络逻辑）。

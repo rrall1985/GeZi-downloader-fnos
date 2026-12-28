@@ -120,6 +120,9 @@ namespace GeZi.Core.Support
             return fileBytes * 2;
         }
 
+        /// <summary>宿主注入的用户配置内存写缓存总预算（字节，上游 2026-12-26）；0 = 用默认 128 MB。Web 设置页接线后生效。</summary>
+        public static long ConfiguredMemoryBudgetBytes;
+
         /// <param name="isHdd">目标文件所在盘是否为机械盘。</param>
         public static long MemoryBufferBytes(bool isHdd)
         {
@@ -139,7 +142,7 @@ namespace GeZi.Core.Support
             // 只会把内存搬到托管堆里排队、被 GC 提升到 gen2、回收后也不还给系统 ——
             // 表现就是工作集只涨不降。
             int tasks = PlannedTasks < 1 ? 1 : PlannedTasks;
-            long total = TotalMemoryBudgetBytes;
+            long total = ConfiguredMemoryBudgetBytes > 0 ? ConfiguredMemoryBudgetBytes : TotalMemoryBudgetBytes;
             long perTask = total / tasks;
             long cap = isHdd ? 64L * 1024 * 1024 : 32L * 1024 * 1024;
             if (perTask > cap) perTask = cap;
